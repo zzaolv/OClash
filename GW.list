@@ -31948,3 +31948,15 @@ DOMAIN-SUFFIX,wsot2022.com
 DOMAIN-SUFFIX,xn--tiq30f9x7a5ym3tz.com
 DOMAIN-SUFFIX,ffbbbdc6d3c353211fe2ba39c9f744cd.com
 DOMAIN-SUFFIX,ffe390afd658c19dcbf707e0597b846d.de
+DOMAIN,time.chu.nrc.ca
+DOMAIN,time.smg.gov.mo
+DOMAIN,time.ufe.cz
+DOMAIN-SUFFIX,qwen.ai
+DOMAIN-SUFFIX,qwenlm.ai
+DOMAIN-SUFFIX,full:ntp.ufe.cz
+DOMAIN-SUFFIX,full:stdtime.gov.hk
+DOMAIN-SUFFIX,full:time.chu.nrc.ca
+DOMAIN-SUFFIX,full:time.hko.hk
+DOMAIN-SUFFIX,full:time.nrc.ca
+DOMAIN-SUFFIX,full:time.smg.gov.mo
+DOMAIN-SUFFIX,full:time.ufe.cz
