@@ -16,18 +16,6 @@
       "required": true
     },
     {
-      "name": "fmz200 weibo (微博深度去广告)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/weibo.module",
-      "type": "sgmodule",
-      "required": true
-    },
-    {
-      "name": "fmz200 XWebAds (X/Twitter 网页去广告)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/XWebAds.module",
-      "type": "sgmodule",
-      "required": false
-    },
-    {
       "name": "fmz200 WeChatMiniAds (微信小程序去广告)",
       "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Loon/plugin/WeChatMiniAds.plugin",
       "type": "loon_plugin",
