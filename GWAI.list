@@ -352,3 +352,5 @@ DOMAIN,alkalimakersuiteapplets.pa.clients.google.com
 DOMAIN,alkalimakersuiteapplets.pa.clients6.google.com
 DOMAIN-SUFFIX,ai.dev
 DOMAIN-SUFFIX,ai.google.dev
+DOMAIN,stitch.googleapis.com
+DOMAIN-SUFFIX,stitch.google.com
