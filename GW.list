@@ -32717,3 +32717,9 @@ DOMAIN-SUFFIX,full:ads-api.twitter.com:@ads
 DOMAIN-SUFFIX,full:stats.wordpress.com:@telemetry
 DOMAIN-SUFFIX,full:stats.wp.com:@telemetry
 DOMAIN-SUFFIX,regexp:^productionresultssa\d+\.blob\.core\.windows\.net$
+DOMAIN-SUFFIX,adsbygoogle.com
+DOMAIN-SUFFIX,blzstatic.com
+DOMAIN-SUFFIX,nudeov.com
+DOMAIN-SUFFIX,protobuf.dev
+DOMAIN-SUFFIX,scriptcat.org
+DOMAIN-SUFFIX,workbuddy.ai
