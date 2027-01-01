@@ -10,6 +10,12 @@
 [URL Rewrite]
 # URL 重写拦截示例:
 # ^https?:\/\/example\.com\/api\/v1\/ads - reject-dict
+# 百度地图安卓版用到的三家广告 SDK，域名被 DNS 拦截后会改用自带的备用地址
+^https?:\/\/[\w.-]+\.1rtb\.(net|com|cn)\/ - reject
+^https?:\/\/[\w.-]+\.mentamob\.com\/ - reject
+^https?:\/\/[\w.-]+\.iggrowth\.cn\/ - reject
+# 京东的全屏开屏视频，启动时预先下载
+^https?:\/\/storage\.360buyimg\.com\/material-video\/ - reject
 
 [Header Rewrite]
 # Header 修改示例:
@@ -18,6 +24,8 @@
 [Body Rewrite]
 # Body 正则替换示例:
 # http-response ^https?:\/\/example\.com\/feed "is_ad":true "is_ad":false
+# 百度地图自家的开屏广告 (kaiping_ad)：清空广告列表，其余内容不变
+http-response-jq ^https?:\/\/ecom\.map\.baidu\.com\/ad-ops\/afd\/ 'if (.result | type) == "object" and .result.ad_info then .result.ad_info = [] else . end'
 
 [Map Local]
 # 本地伪造响应示例:
@@ -26,7 +34,10 @@
 [Script]
 # 脚本规则示例:
 # example_ad = type=http-response, pattern=^https?:\/\/example\.com\/timeline, script-path=https://example.com/ad.js, requires-body=1
+# 上游规则只写了 iOS 的路径 /client/phpui2/，安卓是 /phpui2/
+百度地图安卓 = type=http-response, pattern=^https?:\/\/newclient\.map\.baidu\.com\/phpui2\/\?qt=ads, script-path=https://raw.githubusercontent.com/fmz200/wool_scripts/main/Scripts/baidumap.js, requires-body=true, binary-body-mode=true, timeout=60
 
 [MITM]
 # 需要 MITM 解密的域名，排除域名使用 - 前缀 (如 -pay.example.com):
 # hostname = %APPEND% api.example.com, -pay.example.com
+hostname = %APPEND% *.1rtb.net, *.1rtb.com, *.1rtb.cn, *.mentamob.com, *.iggrowth.cn, ecom.map.baidu.com
