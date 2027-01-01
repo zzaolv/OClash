@@ -18,7 +18,7 @@
 ^https?:\/\/storage\.360buyimg\.com\/material-video\/ - reject
 # 两站的横幅占位图，保留共用图床
 ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
-^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
+^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
 # Ac_fan 广告配置、列表和点击上报
 ^https://9jhfb13kj\.fzce44pz\.work/api/web-ad-sdk/config(?:\?.*)?$ - reject-dict
 ^https://9jhfb13kj\.fzce44pz\.work/api/all/ad/(?:place|station)/list(?:\?.*)?$ - reject-array
@@ -38,12 +38,12 @@ http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplo
 http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<(?:a|button)\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
 http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-pop-ads-data\x22[^>]*>)\s*\[[^<]*\]\s*(</script>) $1[]$2
 # mrds 同站入口：热门推荐也用 article-ads-btn，只隐藏带广告点击标记的容器
-http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ </head> "<style>article.ad-item,#adFloat.xqbj-component-adfloat,a.ai-link-ad,[data-event=ad_click],:is(.horizontal-banner,.post-content>.article-ads-btn):has(>a[data-event=ad_click]){display:none!important}</style></head>"
-http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<a\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
-http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-ad-data\x22[^>]*>\s*\{\x22creatives\x22:)\[[^<]*?\](,\x22apps\x22:) $1[]$2
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ </head> "<style>article.ad-item,#adFloat.xqbj-component-adfloat,a.ai-link-ad,[data-event=ad_click],:is(.horizontal-banner,.post-content>.article-ads-btn):has(>a[data-event=ad_click]){display:none!important}</style></head>"
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<a\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-ad-data\x22[^>]*>\s*\{\x22creatives\x22:)\[[^<]*?\](,\x22apps\x22:) $1[]$2
 # DPlayer 片头广告：只打开播放器自带的跳过开关
 http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/archives/[0-9]+/?(?:\?.*)?$ (\x22ads_skip\x22\s*:\s*)(?:0|\x220\x22)(\s*,) "$1 1$2"
-http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/archives/[0-9]+/?(?:\?.*)?$ (\x22ads_skip\x22\s*:\s*)(?:0|\x220\x22)(\s*,) "$1 1$2"
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/archives/[0-9]+/?(?:\?.*)?$ (\x22ads_skip\x22\s*:\s*)(?:0|\x220\x22)(\s*,) "$1 1$2"
 # Ac_fan 首页、播放页和信息流广告组件
 http-response ^https://9jhfb13kj\.fzce44pz\.work/(?:index\.html|home(?:/[\w-]*)?|play/[\w-]+/?|community/?|search/?)?(?:\?.*)?$ </head> "<style>.ad-img[place],.ad-item,.im-list-banner,.ssp-adcover,.sspFeedNativeItem,.ssp-official-list,.remote-media-slot,.remote-icon-slot,.tabbarad,.stopad,.media-swipe-wrap:has(>.remote-media-layer),.inline-media-box:has(>.remote-media-slot),.small:has(>.remote-icon-slot),.fixad:has(.remote-icon-slot){display:none!important}</style></head>"
 
@@ -64,4 +64,4 @@ hostname = %APPEND% *.1rtb.net, *.1rtb.com, *.1rtb.cn, *.mentamob.com, *.iggrowt
 hostname = %APPEND% 51cg1.com, chigua.com, mrds.com, www.mrds66.com, 9jhfb13kj.fzce44pz.work
 # 轮换地址仅匹配一级子域，排除根域和多级子域
 hostname = %APPEND% ?*.pfacwxpgi.cc, -?*.?*.pfacwxpgi.cc, ?*.fgxplovdq.cc, -?*.?*.fgxplovdq.cc
-hostname = %APPEND% ?*.zfgkvyhnl.cc, -?*.?*.zfgkvyhnl.cc, ?*.csovtjtsy.cc, -?*.?*.csovtjtsy.cc
+hostname = %APPEND% ?*.zfgkvyhnl.cc, -?*.?*.zfgkvyhnl.cc, ?*.csovtjtsy.cc, -?*.?*.csovtjtsy.cc, ?*.cxwerrdq.cc, -?*.?*.cxwerrdq.cc
