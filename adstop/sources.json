@@ -3,113 +3,257 @@
     "request_timeout": 30,
     "request_retries": 3,
     "request_retry_backoff_seconds": 1.5,
-    "user_agent": "OClash AdStop Rules Auto Builder/1.0",
+    "user_agent": "OClash AdStop Rules Auto Builder/2.0",
     "script_mirror_base_url": "https://raw.githubusercontent.com/zzaolv/OClash/adstop/scripts",
     "add_file": "custom/adstop.add.sgmodule",
-    "del_file": "custom/adstop.del.txt"
+    "del_file": "custom/adstop.del.txt",
+    "script_hosts": [
+      "github.com",
+      "raw.githubusercontent.com",
+      "bilibili.com",
+      "bilivideo.com",
+      "hdslb.com",
+      "rr.tv"
+    ]
   },
+  "drop_scripts": [
+    {
+      "match": "spotify|/Unlock/|weibo_vip|/kuwo\\.js|/wyy\\.js|/163music\\.js|/xjsp\\.js|/javdb\\.js|/555Ad\\.js",
+      "reason": "伪造会员或破解, 不是去广告"
+    },
+    {
+      "match": "youtube\\.request\\.js",
+      "reason": "会把数据发给第三方服务器"
+    },
+    {
+      "match": "UnblockURLinWeChat|Wechat_Unblock_URL|bili-suit-diy|Coolapk_Redirect",
+      "reason": "和去广告无关"
+    }
+  ],
+  "drop_rules": [
+    {
+      "match": "app\\\\\\.bilibili\\\\\\.com.*account\\\\/",
+      "reason": "伪造会员或破解, 不是去广告"
+    },
+    {
+      "match": "cyapi\\\\\\.cn.*\\\\/user|/membership\\\\/user|littleskin|appicon",
+      "reason": "伪造会员或破解, 不是去广告"
+    },
+    {
+      "match": "javdb|xvideos|pornhub|91porn",
+      "reason": "和去广告无关"
+    },
+    {
+      "match": "spotify",
+      "reason": "去掉破解脚本后剩下的规则会影响使用"
+    },
+    {
+      "match": "tnc\\.\\*zijieapi|loginType=11|applets\\\\\\.jtexpress|\\^https\\?:\\\\/\\\\/t\\\\d\\{2\\}\\\\\\.baidu|log\\.\\+\\?baidu",
+      "reason": "范围太宽, 会影响正常使用"
+    },
+    {
+      "match": "\\{\\{\\{",
+      "reason": "参数没有默认值"
+    }
+  ],
+  "ad_domains": [
+    "(?<![a-z])(?:m|i|x|e|my|web|app|sdk|mob|mobile|page|show|open|cm|img|log|video|game|news|y|o|u|k|t|g)?ad[sx]?\\d*(?![a-z]|-\\d+\\.(?:braze|appboy))",
+    "(?<![a-z])ad(?:s|v|x|sdk|serv|img|track|log|launch|api|ui|cdn|click|push|show|view|ver|mob|proxy|colony|just|roll|form|zerk|srvr|nxs|master|hoc|strategy|exchange|network|system|service)",
+    "(?<![a-z])(?:gdt|dsp|bdsp|ssp|rtb|cpro|eclick|httpdns)\\d*(?![a-z])",
+    "pangolin|pangle|pglstatp|doubleclick|googlesyndication|googletagservices|splash",
+    "applovin|applvn|vungle|inmobi|ironsrc|supersonic|mopub|tapjoy|chartboost|startapp|leadbolt|rayjump|mintegral|moloco|mobfox|airpush|criteo|outbrain|taboola",
+    "rubiconproject|pubmatic|pubnative|openx|casalemedia|mathtag|anythinktech|sigmob|tuia\\.cn|miaozhen|mediav|tanx|youmi\\.net|domob|(?:^|\\.)mob\\.com|flurry|smaato|millennialmedia",
+    "(?:^|\\.)(?:mobads|nadvideo2|afd|cbjs|wangmeng|union|cpc|cps|alimama|simba)\\b.*\\.(?:baidu|taobao|sogou|jd|so)\\.com"
+  ],
+  "private_hosts": [
+    "bank",
+    "cmbchina",
+    "\\bcmbwing",
+    "\\.boc\\.cn",
+    "\\bccb\\.com",
+    "ccbhome",
+    "ccblife",
+    "abchina",
+    "icbc",
+    "psbc",
+    "spdb",
+    "ecitic",
+    "cgbchina",
+    "cgbank",
+    "cmbc\\.com",
+    "grcbank",
+    "jsbchina",
+    "cibfintech",
+    "pbcdci",
+    "pingan",
+    "epicc",
+    "chinastock",
+    "cmschina",
+    "xyzq\\.cn",
+    "95516",
+    "unionpay",
+    "lakala",
+    "ysepay",
+    "helipay",
+    "tenpay",
+    "bestpay",
+    "95598",
+    "alipay",
+    "paypal",
+    "(?:^|[.-])(?:\\w*pay|payapp|passport|sso|login|wallet)[.-]",
+    "cmpassport",
+    "gov\\.cn",
+    "sgcc\\.com",
+    "^mobile\\.12306\\.cn",
+    "u51\\.com",
+    "bosc\\.cn",
+    "cncbinter",
+    "hsbc",
+    "\\bhxb\\.com",
+    "\\bsdb\\.com",
+    "95508",
+    "95504",
+    "gtja",
+    "htsc",
+    "zhangle",
+    "cgws\\.com",
+    "hxzq",
+    "yxzq",
+    "futunn",
+    "hstong",
+    "touker",
+    "winbull",
+    "1234567\\.com",
+    "binance",
+    "\\bokx\\.",
+    "cntaiping",
+    "chinalife",
+    "\\baia\\.com",
+    "fenqile",
+    "51credit",
+    "lantouzi",
+    "qianbao",
+    "(?:^|\\.)jr\\.",
+    "fqfin",
+    "feidee",
+    "wacai",
+    "leshuazf",
+    "cloudpnr",
+    "^api\\.github\\.com"
+  ],
   "sources": [
     {
-      "name": "fmz200 blockAds (墨鱼去广告全集)",
+      "name": "Maasea YouTube",
+      "url": "https://raw.githubusercontent.com/Maasea/sgmodule/master/YouTube.Enhance.sgmodule"
+    },
+    {
+      "name": "kokoryh 哔哩哔哩",
+      "url": "https://raw.githubusercontent.com/kokoryh/Sparkle/master/release/surge/module/bilibili.sgmodule",
+      "arguments": {
+        "空降助手": "#",
+        "优化CDN": "#",
+        "屏蔽P2P": "#"
+      },
+      "edits": [
+        {
+          "find": "|account\\/(?:mine(?:\\/ipad)?|myinfo)",
+          "replace": ""
+        }
+      ]
+    },
+    {
+      "name": "fmz200 去广告合集",
       "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/blockAds.module",
-      "type": "sgmodule",
-      "required": true
+      "arguments": {
+        "per_filter_video_thread": "0"
+      }
     },
     {
-      "name": "fmz200 weibo (微博深度去广告)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/weibo.module",
-      "type": "sgmodule",
-      "required": true
+      "name": "zirawell R-Store 合集",
+      "url": "https://raw.githubusercontent.com/zirawell/R-Store/main/Rule/Surge/Adblock/All/allAdBlock.sgmodule"
     },
     {
-      "name": "fmz200 XWebAds (X/Twitter 网页去广告)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/XWebAds.module",
-      "type": "sgmodule",
-      "required": false
+      "name": "fmz200 微信小程序",
+      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Loon/plugin/WeChatMiniAds.plugin"
     },
     {
-      "name": "fmz200 WeChatMiniAds (微信小程序去广告)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Loon/plugin/WeChatMiniAds.plugin",
-      "type": "loon_plugin",
-      "required": false
+      "name": "fmz200 拦截 HTTPDNS",
+      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/blockHTTPDNS.module"
     },
     {
-      "name": "fmz200 blockHTTPDNS (拦截 HTTPDNS 防绕过)",
-      "url": "https://raw.githubusercontent.com/fmz200/wool_scripts/main/Surge/module/blockHTTPDNS.module",
-      "type": "sgmodule",
-      "required": false
-    },
-    {
-      "name": "ddgksf2013 AmapAds (高德地图去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/AmapAds.conf",
+      "name": "ddgksf2013 高德地图",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/AmapAds.conf"
     },
     {
-      "name": "ddgksf2013 SmzdmAds (什么值得买去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/SmzdmAds.conf",
+      "name": "ddgksf2013 什么值得买",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/SmzdmAds.conf"
     },
     {
-      "name": "ddgksf2013 TieBaAds (百度贴吧去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/TieBaAds.conf",
+      "name": "ddgksf2013 百度贴吧",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/TieBaAds.conf"
     },
     {
-      "name": "ddgksf2013 XiaoYuZhouAds (小宇宙去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/XiaoYuZhouAds.conf",
+      "name": "ddgksf2013 小宇宙",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/XiaoYuZhouAds.conf"
     },
     {
-      "name": "ddgksf2013 Ximalaya (喜马拉雅去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/Ximalaya.conf",
+      "name": "ddgksf2013 Keep",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/KeepAds.conf"
     },
     {
-      "name": "ddgksf2013 KeepAds (Keep 去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/KeepAds.conf",
+      "name": "ddgksf2013 菜鸟",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CainiaoAds.conf"
     },
     {
-      "name": "ddgksf2013 CainiaoAds (菜鸟去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CainiaoAds.conf",
+      "name": "ddgksf2013 闲鱼",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/GoofishAds.conf"
     },
     {
-      "name": "ddgksf2013 GoofishAds (闲鱼去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/GoofishAds.conf",
+      "name": "ddgksf2013 彩云天气",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CaiYunAds.conf"
     },
     {
-      "name": "ddgksf2013 CaiYunAds (彩云天气去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CaiYunAds.conf",
+      "name": "ddgksf2013 网易云音乐",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/NeteaseAds.conf"
     },
     {
-      "name": "ddgksf2013 NeteaseAds (网易云音乐去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/NeteaseAds.conf",
+      "name": "ddgksf2013 墨迹天气",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/MoJiWeatherAds.conf"
     },
     {
-      "name": "ddgksf2013 MoJiWeatherAds (墨迹天气去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/MoJiWeatherAds.conf",
+      "name": "ddgksf2013 车来了",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CheLaiLeAds.conf"
     },
     {
-      "name": "ddgksf2013 CheLaiLeAds (车来了去广告)",
-      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/CheLaiLeAds.conf",
+      "name": "ddgksf2013 淘票票",
       "type": "quanx_conf",
-      "required": false
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/TaoPiaoPiaoAds.conf"
+    },
+    {
+      "name": "ddgksf2013 微博",
+      "type": "quanx_conf",
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/WeiboAds.conf"
+    },
+    {
+      "name": "ddgksf2013 哔哩哔哩漫画",
+      "type": "quanx_conf",
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/BiliBiliComicsAds.conf"
+    },
+    {
+      "name": "ddgksf2013 喜马拉雅",
+      "type": "quanx_conf",
+      "url": "https://raw.githubusercontent.com/ddgksf2013/Rewrite/master/AdBlock/Ximalaya.conf"
     }
   ]
 }
