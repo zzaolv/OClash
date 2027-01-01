@@ -17,8 +17,8 @@
 # 京东的全屏开屏视频，启动时预先下载
 ^https?:\/\/storage\.360buyimg\.com\/material-video\/ - reject
 # 两站的横幅占位图，保留共用图床
-^https://51cg1\.com/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
-^https://beside\.zfgkvyhnl\.cc/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
+^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
+^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/usr/themes/Mirages/images/banner\.png(?:\?.*)?$ - reject-img
 # Ac_fan 广告列表和点击上报
 ^https://9jhfb13kj\.fzce44pz\.work/api/all/ad/(?:place|station)/list(?:\?.*)?$ - reject-array
 ^https://9jhfb13kj\.fzce44pz\.work/api/all/ad/click/report(?:\?.*)?$ - reject-200
@@ -32,13 +32,14 @@
 # http-response ^https?:\/\/example\.com\/feed "is_ad":true "is_ad":false
 # 百度地图自家的开屏广告 (kaiping_ad)：清空广告列表，其余内容不变
 http-response-jq ^https?:\/\/ecom\.map\.baidu\.com\/ad-ops\/afd\/ 'if (.result | type) == "object" and .result.ad_info then .result.ad_info = [] else . end'
-# 51cg1 首页广告卡片、悬浮广告、横幅及推荐广告
-http-response ^https://51cg1\.com/(?:\?.*)?$ </head> "<style>article.ad-item,#adFloat.xqbj-component-adfloat,.horizontal-block>a[data-event=ad_click],.recommend-card:has(.media-box>img[data-event=ad_click]){display:none!important}</style></head>"
-http-response ^https://51cg1\.com/(?:\?.*)?$ (<(?:a|button)\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>\s*<img\b[^>]*?)z-image-loader-url=\x22[^\x22]*\x22 $1
-# beside 首页广告卡片、横幅、悬浮广告和弹窗素材
-http-response ^https://beside\.zfgkvyhnl\.cc/(?:\?.*)?$ </head> "<style>article.ad-item,.horizontal-banner,#adFloat.xqbj-component-adfloat,a.ai-link-ad{display:none!important}</style></head>"
-http-response ^https://beside\.zfgkvyhnl\.cc/(?:\?.*)?$ (<a\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
-http-response ^https://beside\.zfgkvyhnl\.cc/(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-ad-data\x22[^>]*>\s*\{\x22creatives\x22:)\[[^<]*?\](,\x22apps\x22:) $1[]$2
+# 51cg1 及同站入口：列表、文章上下横幅、推广按钮和弹窗
+http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ </head> "<style>article.ad-item,#adFloat.xqbj-component-adfloat,[data-event=ad_click],.recommend-card:has(.media-box>img[data-event=ad_click]),:is(.horizontal-block,.post-content>.txt-apps,.post-content>.article-bottom-apps):has(>a[data-event=ad_click]),.post-content>.ads-title:has(+.article-bottom-apps>a[data-event=ad_click]){display:none!important}</style></head>"
+http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<(?:a|button)\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
+http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplovdq)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-pop-ads-data\x22[^>]*>)\s*\[[^<]*\]\s*(</script>) $1[]$2
+# mrds 同站入口：热门推荐也用 article-ads-btn，只隐藏带广告点击标记的容器
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ </head> "<style>article.ad-item,#adFloat.xqbj-component-adfloat,a.ai-link-ad,[data-event=ad_click],:is(.horizontal-banner,.post-content>.article-ads-btn):has(>a[data-event=ad_click]){display:none!important}</style></head>"
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<a\b[^>]*\bdata-event=\x22ad_click\x22[^>]*>[^<]*(?:<[^/][^>]*>\s*){0,3}?<[^>]*?)z-(?:image|bg)-loader-url=\x22[^\x22]*\x22 $1
+http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy)\.cc)/(?:archives/[0-9]+/?|page/[0-9]+/?|(?:category|tag|search)/[^/?#]+(?:/(?:page/)?[0-9]+)?/?)?(?:\?.*)?$ (<script\b[^>]*\bid=\x22home-ad-data\x22[^>]*>\s*\{\x22creatives\x22:)\[[^<]*?\](,\x22apps\x22:) $1[]$2
 # Ac_fan 首页广告组件
 http-response ^https://9jhfb13kj\.fzce44pz\.work/(?:index\.html)?(?:\?.*)?$ </head> "<style>.ad-img[place],.ad-item,.im-list-banner,.ssp-adcover,.sspFeedNativeItem,.ssp-official-list{display:none!important}</style></head>"
 
@@ -56,4 +57,7 @@ http-response ^https://9jhfb13kj\.fzce44pz\.work/(?:index\.html)?(?:\?.*)?$ </he
 # 需要 MITM 解密的域名，排除域名使用 - 前缀 (如 -pay.example.com):
 # hostname = %APPEND% api.example.com, -pay.example.com
 hostname = %APPEND% *.1rtb.net, *.1rtb.com, *.1rtb.cn, *.mentamob.com, *.iggrowth.cn, ecom.map.baidu.com
-hostname = %APPEND% 51cg1.com, beside.zfgkvyhnl.cc, 9jhfb13kj.fzce44pz.work
+hostname = %APPEND% 51cg1.com, chigua.com, mrds.com, www.mrds66.com, 9jhfb13kj.fzce44pz.work
+# 轮换地址仅匹配一级子域，排除根域和多级子域
+hostname = %APPEND% ?*.pfacwxpgi.cc, -?*.?*.pfacwxpgi.cc, ?*.fgxplovdq.cc, -?*.?*.fgxplovdq.cc
+hostname = %APPEND% ?*.zfgkvyhnl.cc, -?*.?*.zfgkvyhnl.cc, ?*.csovtjtsy.cc, -?*.?*.csovtjtsy.cc
