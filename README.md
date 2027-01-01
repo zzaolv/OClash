@@ -100,7 +100,7 @@ AdGuard Home 里自己写的「自定义过滤规则」不受影响，继续在 
 
 ## AdStop 去广告重写/脚本合并规则
 
-把多个上游的 Surge `.sgmodule`、Loon `.plugin`、Quantumult X `.conf` 去广告重写与脚本规则合并、规范化、去重为一个可直接被 `luci-app-adstop` 订阅的 `.sgmodule` 模块，并自动将引用的外部 `.js` 脚本镜像到同分支下，每天自动更新。
+把多个上游的去广告模块合并成一个能直接被 `luci-app-adstop` 订阅的 `.sgmodule`，引用的脚本一并镜像，每天自动更新。
 
 - 订阅地址：`https://raw.githubusercontent.com/zzaolv/OClash/adstop/adstop.sgmodule`
 - 镜像脚本目录：`https://raw.githubusercontent.com/zzaolv/OClash/adstop/scripts/`
@@ -110,12 +110,15 @@ AdGuard Home 里自己写的「自定义过滤规则」不受影响，继续在 
 
 处理步骤：
 
-1. 拉取各上游去广告模块（`fmz200/wool_scripts` 全集/微博/微信小游戏/X网页/拦截HTTPDNS、`ddgksf2013/Rewrite` 高德/值得买/贴吧/小宇宙/喜马拉雅/Keep/菜鸟/闲鱼/彩云天气/网易云音乐/墨迹天气/车来了等）
-2. 将 Surge、Loon、Quantumult X 三种格式统一转换为 AdStop 原生支持的 Surge `.sgmodule` 标准段落（`[Rule]`、`[URL Rewrite]`、`[Header Rewrite]`、`[Body Rewrite]`、`[Map Local]`、`[Script]`、`[MITM]`）
-3. 过滤 AdStop Rust `regex` 引擎不支持的 PCRE 零宽断言/反向引用以及 `http-response-jq` / `jsonjq-response-body` 等不兼容语法，确保 AdStop 加载时 **0 跳过、0 报错**
-4. 按段落深度去重（子域名裁剪、同正则 URL Rewrite 保留更精确的动作、同脚本规则合并、MITM 域名去重并保留 `-` 排除项）
-5. 并发下载所有 `[Script]` 引用的外部 `.js` 脚本并镜像到 `adstop` 分支的 `scripts/` 目录，自动重写 `script-path=` 地址并剔除已失效（404）的死链脚本
-6. 应用 `custom/adstop.add.sgmodule` 与 `custom/adstop.del.txt`
+1. 下载 `adstop/sources.json` 里的来源，顺序就是优先级；某个来源失效只告警，不影响其他来源
+2. 规则原样保留（AdStop 能直接识别 Surge、Loon、Quantumult X 的写法），只改写 AdStop 不支持、但能等价替换的正则和 jq
+3. 不收这些内容：伪造会员或破解的脚本、会连第三方服务器的脚本、混淆过看不出内容的脚本、银行支付证券政务类域名、没有限定域名或范围太宽的规则
+4. 同一个接口只留优先级最高的来源，避免两位作者的脚本先后改同一份内容
+5. 只解密真正有规则要处理的域名；按域名拦截的规则对全家生效，只留名字明确是广告的
+6. 脚本每次下载都重新检查，新版本没通过时继续用上一版
+7. 应用 `custom/adstop.add.sgmodule` 与 `custom/adstop.del.txt`
+
+没收的每条规则和原因在每次运行的附件 `dropped.tsv` 里，汇总在运行页面。网址规则少于 1500 条或解密域名少于 600 个时视为上游异常，不发布。
 
 自定义：
 

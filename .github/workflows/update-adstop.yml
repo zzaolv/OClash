@@ -36,8 +36,8 @@ env:
   PUBLISH_BRANCH: adstop
   OUTPUT_FILE: adstop.sgmodule
   # 规则数低于下限则认为上游异常，不发布，AdStop 继续用上一版
-  MIN_REWRITE_RULES: "1000"
-  MIN_MITM_HOSTS: "500"
+  MIN_REWRITE_RULES: "1500"
+  MIN_MITM_HOSTS: "600"
 
 jobs:
   build:
@@ -77,33 +77,31 @@ jobs:
           sg_file = out_dir / os.environ["OUTPUT_FILE"]
           stats = json.loads((out_dir / "stats.json").read_text(encoding="utf-8"))
 
-          rewrites_total = (
-              stats["url_rewrites"]
-              + stats["header_rewrites"]
-              + stats["body_rewrites"]
-              + stats["map_locals"]
-              + stats["scripts"]
-          )
-          size_kb = f"{sg_file.stat().st_size / 1024:.1f} KB"
-
+          rewrites_total = stats["web_rules"]
           summary_lines = [
               "### AdStop 去广告合并模块 (`.sgmodule`)",
               "",
               "| 项目 | 数值 |",
               "|---|---|",
-              f"| 成功拉取上游源 | {stats['sources_ok']} |",
-              f"| 重写与脚本规则总数 | {rewrites_total} |",
-              f"| - `[URL Rewrite]` | {stats['url_rewrites']} |",
-              f"| - `[Header Rewrite]` | {stats['header_rewrites']} |",
-              f"| - `[Body Rewrite]` | {stats['body_rewrites']} |",
-              f"| - `[Map Local]` | {stats['map_locals']} |",
-              f"| - `[Script]` | {stats['scripts']} |",
-              f"| `[Rule]` 域名规则 (`REJECT`) | {stats['domain_rules']} |",
-              f"| `[MITM]` 域名总数 | {stats['mitm_hosts']} |",
-              f"| 镜像 JS 脚本文件数 | {stats['mirrored_scripts']} |",
-              f"| 模块文件大小 | {size_kb} |",
+              f"| 下载到的来源 | {stats['sources_ok']} |",
+              f"| 下载不到的来源 | {'、'.join(stats['sources_missing']) or '无'} |",
+              f"| 网址规则 | {rewrites_total} |",
+              f"| - 拦截与重定向 | {stats['stop_rules']} |",
+              f"| - 改写内容 | {stats['edit_rules']} |",
+              f"| - 脚本 | {stats['script_rules']} |",
+              f"| 域名规则 | {stats['domain_rules']} |",
+              f"| 解密域名 | {stats['mitm_hosts']} |",
+              f"| 镜像的脚本等文件 | {stats['files']} |",
+              f"| 模块文件大小 | {sg_file.stat().st_size / 1024:.1f} KB |",
               "",
+              "| 来源 | 收下 | 没收的原因 |",
+              "|---|---|---|",
           ]
+          for name, s in stats["per_source"].items():
+              why = "、".join(f"{k} {v}" for k, v in s["没收"].items())
+              summary_lines.append(f"| {name} | {s['收下']} | {why} |")
+          summary_lines += ["", "| 没有收录的脚本 | 原因 |", "|---|---|"]
+          summary_lines += [f"| {url} | {why} |" for url, why in stats["refused_scripts"].items()]
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
@@ -113,7 +111,7 @@ jobs:
           min_rewrites = int(os.environ["MIN_REWRITE_RULES"])
           min_mitm = int(os.environ["MIN_MITM_HOSTS"])
           if rewrites_total < min_rewrites:
-              print(f"::error::重写规则只有 {rewrites_total} 条，低于下限 {min_rewrites}，本次不发布", file=sys.stderr)
+              print(f"::error::网址规则只有 {rewrites_total} 条，低于下限 {min_rewrites}，本次不发布", file=sys.stderr)
               sys.exit(1)
           if stats["mitm_hosts"] < min_mitm:
               print(f"::error::MITM 域名只有 {stats['mitm_hosts']} 个，低于下限 {min_mitm}，本次不发布", file=sys.stderr)
@@ -128,6 +126,7 @@ jobs:
             dist/adstop/${{ env.OUTPUT_FILE }}
             dist/adstop/scripts/
             dist/adstop/stats.json
+            dist/adstop/dropped.tsv
           retention-days: 7
 
       - name: Publish

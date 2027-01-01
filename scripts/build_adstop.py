@@ -1,76 +1,38 @@
 #!/usr/bin/env python3
+"""把多个上游的去广告模块合并成 AdStop 能直接订阅的一个模块。
+
+做法:
+- AdStop 逐行识别 Surge / Loon / Quantumult X 语法, 所以规则原样保留, 不做有损转换
+- 来源按 sources.json 里的顺序排优先级; 同一个接口只留优先级最高的来源的处理,
+  避免两位作者的脚本先后改同一份内容
+- 不收: 伪造会员的脚本、会连第三方服务器的脚本、混淆过看不出内容的脚本、银行支付政务类域名、
+  没有限定域名的规则
+- AdStop 的正则和 jq 不支持的写法, 能等价改写的改写, 不能的丢弃并计数
+"""
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
+import itertools
 import json
 import re
+import re._constants as sre_c
+import re._parser as sre_p
 import sys
 import time
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 class SourceFetchError(RuntimeError):
     pass
-
-
-REJECT_ACTIONS = {
-    "reject": "reject",
-    "reject-200": "reject-200",
-    "reject-204": "reject-204",
-    "reject-dict": "reject-dict",
-    "reject-array": "reject-array",
-    "reject-img": "reject-img",
-    "reject-tinygif": "reject-tinygif",
-    "reject-drop": "reject-drop",
-    "reject-no-drop": "reject",
-}
-
-# PCRE features not supported by Rust's `regex` crate
-UNSUPPORTED_RUST_REGEX_RE = re.compile(
-    r"\(\?[=!]"          # (?=...) or (?!...)
-    r"|\(\?<[=!]"        # (?<=...) or (?<!...)
-    r"|\(\?>"            # atomic group (?>...)
-    r"|(?<!\\)\\[1-9]"   # backreference \1 .. \9
-)
-
-
-def is_valid_rust_regex(pattern: str) -> bool:
-    if not pattern or UNSUPPORTED_RUST_REGEX_RE.search(pattern):
-        return False
-    try:
-        re.compile(pattern)
-        return True
-    except re.error:
-        return False
-
-
-def try_simplify_lookaround_regex(pattern: str) -> Optional[str]:
-    """
-    Attempt safe simplifications for common PCRE patterns used in Surge/QX rules
-    so they compile cleanly in Rust's `regex` crate.
-    """
-    if is_valid_rust_regex(pattern):
-        return pattern
-
-    cand = pattern
-    # Common trailing `(?=$|&)` or `(?=&|$)` -> `(&|$)`
-    cand = re.sub(r"\(\?=(?:\$\|&|&\|\$)\)", r"(&|$)", cand)
-    # Common trailing `(?=\?)` -> `\?`
-    cand = re.sub(r"\(\?=\\\?\)", r"\?", cand)
-    # Common trailing `(?=/|$)` -> `(/|$)`
-    cand = re.sub(r"\(\?=/\|\$\)", r"(/|$)", cand)
-
-    if cand != pattern and is_valid_rust_regex(cand):
-        return cand
-    return None
 
 
 def _fetch_once(url: str, timeout: int, user_agent: str) -> bytes:
@@ -179,17 +141,6 @@ def fetch_text(
     return data.decode("utf-8", errors="replace"), used_url
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.tmp"
-    tmp_path.write_bytes(data)
-    tmp_path.replace(path)
-
-
-def write_text_atomic(path: Path, text: str) -> None:
-    write_bytes_atomic(path, text.encode("utf-8"))
-
-
 def tokenize_line(line: str) -> List[str]:
     """Matches adstop/src/rule/parser.rs `tokenize_line` exactly."""
     tokens: List[str] = []
@@ -238,37 +189,6 @@ def tokenize_line(line: str) -> List[str]:
         tokens.append("".join(current))
 
     return tokens
-
-
-def format_token(token: str) -> str:
-    r"""
-    Exact inverse of `tokenize_line` in adstop/src/rule/parser.rs:
-    - `tokenize_line` only unescapes `\\` -> `\` and `\"` -> `"`.
-    - Quotes are only needed when token is empty, contains whitespace, or could trigger inline comment.
-    """
-    if token == "":
-        return '""'
-    needs_quotes = (
-        any(c in token for c in (" ", "\t", "#", ";"))
-        or token.startswith("//")
-    )
-    out: List[str] = []
-    n = len(token)
-    for i, ch in enumerate(token):
-        if ch == '"':
-            out.append('\\"')
-        elif ch == "\\":
-            # In tokenize_line, `\` followed by `"` or `\` is consumed as an escape
-            if i + 1 < n and token[i + 1] in ('"', "\\"):
-                out.append("\\\\")
-            elif needs_quotes and i + 1 == n:
-                out.append("\\\\")
-            else:
-                out.append("\\")
-        else:
-            out.append(ch)
-    escaped = "".join(out)
-    return f'"{escaped}"' if needs_quotes else escaped
 
 
 def split_params(s: str) -> List[Tuple[str, str]]:
@@ -320,1164 +240,744 @@ def param_value(params: List[Tuple[str, str]], key: str) -> Optional[str]:
     return None
 
 
-def scan_kv(s: str) -> List[Tuple[str, str]]:
-    """Matches adstop/src/rule/parser.rs `scan_kv` for [Map Local]."""
-    out: List[Tuple[str, str]] = []
-    n = len(s)
-    i = 0
-    while i < n:
-        while i < n and s[i].isspace():
+# ---------------------------------------------------------------- 兼容性改写
+
+UNSUPPORTED_REGEX = re.compile(r"\(\?<?[=!]|\(\?>|(?<!\\)\\[1-9]")
+
+
+def fix_regex(pattern: str) -> Optional[str]:
+    """改写成 Rust regex 能编译的写法; 做不到返回 None"""
+    p = pattern.replace("(?>", "(?:")  # 原子组只影响回溯, 换成普通分组匹配范围不会变小
+    p = re.sub(r"\.\\cn\b", r"\\.cn", p)  # 上游笔误 `.\cn`
+    p = re.sub(r"\(\?=(?:\$\|&|&\|\$)\)", "(?:&|$)", p)
+    p = re.sub(r"\(\?=\\\?\)", r"\\?", p)
+    if UNSUPPORTED_REGEX.search(p):
+        return None
+    try:
+        re.compile(p)
+    except re.error:
+        return None
+    return p
+
+
+def _balanced(text: str, start: int) -> int:
+    """text[start] 是左括号, 返回配对右括号的位置 (忽略字符串里的括号), 找不到返回 -1"""
+    depth, quoted, i = 0, False, start
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quoted:
             i += 1
-        if i >= n:
-            break
-        if s[i] in ("#", ";") or s[i : i + 2] == "//":
-            break
-        eq_pos = s.find("=", i)
-        if eq_pos == -1:
-            break
-        key = s[i:eq_pos].strip().lower()
-        i = eq_pos + 1
-        if not key or any(c.isspace() for c in key):
-            break
-        if i < n and s[i] == '"':
-            i += 1
-            val_chars: List[str] = []
-            while i < n:
-                if s[i] == "\\" and i + 1 < n:
-                    val_chars.append(s[i + 1])
-                    i += 2
-                elif s[i] == '"':
-                    # Handle unescaped JSON quotes inside data="{"code":0}"
-                    rest_after_quote = s[i + 1 :]
-                    if (
-                        key == "data"
-                        and val_chars
-                        and val_chars[0] == "{"
-                        and not re.match(r"^\s*(?:$|status-code=|header=|data-type=|#|;|//)", rest_after_quote)
-                    ):
-                        val_chars.append('"')
-                        i += 1
-                        continue
-                    i += 1
-                    break
+        elif c == '"':
+            quoted = not quoted
+        elif not quoted and c in "([{":
+            depth += 1
+        elif not quoted and c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _jq_path(path: list) -> str:
+    return "." + "".join(f"[{json.dumps(k, ensure_ascii=False)}]" for k in path)
+
+
+def fix_jq(expr: str) -> Optional[str]:
+    """AdStop 的 jq 没有 setpath / delpaths, 固定路径时改写成赋值和 del"""
+    for name in ("delpaths", "setpath"):
+        while (at := expr.find(name + "(")) != -1:
+            end = _balanced(expr, at + len(name))
+            if end == -1:
+                return None
+            inner = expr[at + len(name) + 1 : end]
+            try:
+                if name == "delpaths":
+                    new = "del(" + ", ".join(_jq_path(p) for p in json.loads(inner)) + ")"
                 else:
-                    val_chars.append(s[i])
-                    i += 1
-            out.append((key, "".join(val_chars)))
+                    stop = _balanced(inner, 0)
+                    sep, value = inner[stop + 1 :].split(";", 1)
+                    if sep.strip():
+                        return None
+                    new = f"({_jq_path(json.loads(inner[: stop + 1]))} = {value.strip()})"
+            except (ValueError, TypeError):
+                return None
+            expr = expr[:at] + new + expr[end + 1 :]
+    return expr
+
+
+# ---------------------------------------------------------------- 由正则生成样例网址
+
+_CATEGORY = {sre_c.CATEGORY_DIGIT: "1", sre_c.CATEGORY_WORD: "a", sre_c.CATEGORY_SPACE: " ",
+             sre_c.CATEGORY_NOT_DIGIT: "a", sre_c.CATEGORY_NOT_WORD: "-", sre_c.CATEGORY_NOT_SPACE: "a"}
+MAX_SAMPLES = 48
+
+
+def _pick(items) -> str:
+    if items and items[0][0] is sre_c.NEGATE:
+        banned = {v for op, v in items[1:] if op is sre_c.LITERAL}
+        ranges = [v for op, v in items[1:] if op is sre_c.RANGE]
+        for c in "abcxyz019-_%":
+            if ord(c) not in banned and not any(lo <= ord(c) <= hi for lo, hi in ranges):
+                return c
+        return "~"
+    for op, v in items:
+        if op is sre_c.LITERAL:
+            return chr(v)
+        if op is sre_c.RANGE:
+            return chr(v[0])
+        if op is sre_c.CATEGORY:
+            return _CATEGORY.get(v, "a")
+    return "a"
+
+
+def _expand(tree, repeated: bool = False) -> List[str]:
+    out = [""]
+    for op, v in tree:
+        if op is sre_c.LITERAL:
+            parts = [chr(v)]
+        elif op is sre_c.NOT_LITERAL:
+            parts = ["a" if v != ord("a") else "b"]
+        elif op is sre_c.ANY:  # 单独一个点多半是域名里忘了转义, 样例里按真正的点处理
+            parts = ["a" if repeated else "."]
+        elif op is sre_c.IN:
+            parts = [_pick(v)]
+        elif op is sre_c.BRANCH:
+            parts = list(itertools.chain.from_iterable(_expand(b) for b in v[1]))
+        elif op is sre_c.SUBPATTERN:
+            parts = _expand(v[3])
+        elif op in (sre_c.MAX_REPEAT, sre_c.MIN_REPEAT, getattr(sre_c, "POSSESSIVE_REPEAT", None)):
+            lo, hi, sub = v
+            one = _expand(sub, len(sub) == 1)
+            if lo == 0:
+                parts = [""] + (one if hi else [])
+            else:
+                parts = [x * lo for x in one]
         else:
-            start = i
-            while i < n and not s[i].isspace():
-                i += 1
-            out.append((key, s[start:i]))
+            parts = [""]
+        seen = dict.fromkeys(a + b for a, b in itertools.product(out[:MAX_SAMPLES], parts[:MAX_SAMPLES]))
+        # 组合太多时均匀抽取, 让每个分支都留有代表
+        keys = list(seen)
+        step = max(1, -(-len(keys) // MAX_SAMPLES))
+        out = keys[::step]
     return out
 
 
-def script_file_name(path: str) -> str:
-    no_query = re.split(r"[?#]", path, maxsplit=1)[0]
-    name = no_query.rsplit("/", 1)[-1]
-    return name or "script.js"
+def samples_of(pattern: str) -> List[str]:
+    try:
+        rx, cands = re.compile(pattern), _expand(sre_p.parse(pattern))
+    except (re.error, RecursionError):
+        return []
+    out = []
+    for c in cands:
+        if not c.startswith("http"):
+            i = c.find("http")
+            c = c[i:] if i > 0 else c
+        if c.startswith("http") and rx.search(c):
+            out.append(c)
+    return list(dict.fromkeys(out))
 
 
-@dataclass(frozen=True)
-class ScriptRule:
-    name: str
-    kind: str  # "http-response" | "http-request"
-    pattern: str
-    script_path: str
-    requires_body: bool = False
-    timeout: int = 0
-    max_size: int = 0
-    argument: Optional[str] = None
+def host_of(url: str) -> str:
+    """取主机名; AdStop 只接管 80 和 443 端口, 其他端口和不合法的写法返回空"""
+    try:
+        parts = urlsplit(url)
+        return (parts.hostname or "").lower() if parts.port in (None, 80, 443) else ""
+    except ValueError:
+        return ""
 
-    def format_surge(self, resolved_script_path: Optional[str] = None) -> str:
-        spath = resolved_script_path or self.script_path
-        safe_name = re.sub(r"[=,]+", "_", self.name).strip() or script_file_name(spath)
-        parts = [
-            f"{safe_name} = type={self.kind}",
-            f'pattern="{self.pattern}"' if "," in self.pattern else f"pattern={self.pattern}",
-            f"script-path={spath}",
-        ]
-        if self.requires_body:
-            parts.append("requires-body=1")
-        if self.max_size > 0:
-            parts.append(f"max-size={self.max_size}")
-        if self.timeout > 0:
-            parts.append(f"timeout={self.timeout}")
-        if self.argument is not None and self.argument != "":
-            escaped_arg = self.argument.replace('"', '\\"')
-            if "," in self.argument or " " in self.argument or '"' in self.argument:
-                parts.append(f'argument="{escaped_arg}"')
-            else:
-                parts.append(f"argument={self.argument}")
-        return ", ".join(parts)
+
+def host_regex(pattern: str) -> Optional[str]:
+    """取出正则里主机名 (含端口) 那一段; 斜杠在括号里时返回 None"""
+    m = re.search(r":(?:\\?/){2}", pattern)
+    if not m:
+        return None
+    i, depth, in_class = m.end(), 0, False
+    start = i
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            if pattern[i + 1] == "/":
+                break
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif c == "/":
+            break
+        i += 1
+    if depth != 0:
+        return None
+    return pattern[start:i].rstrip("$") or None
+
+
+# ---------------------------------------------------------------- 解析
+
+SECTIONS = {
+    "rule": "rule", "filter_local": "rule",
+    "url rewrite": "url", "rewrite": "loon", "rewrite_local": "qx",
+    "header rewrite": "header", "body rewrite": "body",
+    "map local": "map", "map_local": "map", "script": "script", "mitm": "mitm",
+}
+OUTPUT = [("rule", "[Rule]"), ("url", "[URL Rewrite]"), ("map", "[Map Local]"), ("header", "[Header Rewrite]"),
+          ("body", "[Body Rewrite]"), ("script", "[Script]"), ("loon", "[Rewrite]"), ("qx", "[rewrite_local]")]
+REJECTS = {"reject", "reject-200", "reject-dict", "reject-array", "reject-img", "reject-tinygif"}
+REJECT_ALIAS = {"reject-drop": "reject", "reject-no-drop": "reject", "reject-204": "reject-200"}
 
 
 @dataclass
-class RuleCollector:
-    # (rtype, value) where rtype in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD"}
-    domain_rules: List[Tuple[str, str]] = field(default_factory=list)
-    # (pattern, target, rtype) where rtype in REJECT_ACTIONS or {"302", "307"}
-    url_rewrites: List[Tuple[str, str, str]] = field(default_factory=list)
-    # (pattern, op, header_name, header_val)
-    header_rewrites: List[Tuple[str, str, str, str]] = field(default_factory=list)
-    # (direction, pattern, find_regex, replace_str)
-    body_rewrites: List[Tuple[str, str, str, str]] = field(default_factory=list)
-    # (pattern, data_type, data, status_code, header)
-    map_locals: List[Tuple[str, str, str, int, str]] = field(default_factory=list)
-    # ScriptRule items
-    scripts: List[ScriptRule] = field(default_factory=list)
-    # MITM hostnames
-    mitm_hosts: List[str] = field(default_factory=list)
+class Rule:
+    section: str
+    line: str
+    pattern: str
+    effect: str  # dns / stop (直接给出结果) / request / response (改内容) / header
+    source: int
+    script: str = ""
+    samples: List[str] = field(default_factory=list)
+    rx: Optional[re.Pattern] = None
 
-    skipped_unsupported: int = 0
-    skipped_invalid_regex: int = 0
+    def hosts(self) -> Set[str]:
+        return {h for h in map(host_of, self.samples) if h}
 
-    def add_regex_checked(self, pattern: str, allow_non_ascii: bool = False) -> Optional[str]:
-        if not allow_non_ascii and any(ord(c) > 127 for c in pattern):
-            self.skipped_invalid_regex += 1
-            return None
-        simplified = try_simplify_lookaround_regex(pattern)
-        if simplified is None:
-            self.skipped_invalid_regex += 1
-            return None
-        return simplified
 
-    def parse_document(self, text: str) -> None:
-        current_section = "none"
-        for raw_line in text.splitlines():
-            line = raw_line.strip().replace("\ufeff", "")
-            if not line or line.startswith("#") or line.startswith(";") or line.startswith("//") or line.startswith("!"):
+CUSTOM = -1  # 自定义规则的来源编号
+
+
+class Source:
+    def __init__(self, index: int, conf: Dict, drops: Counter):
+        self.index, self.conf, self.drops = index, conf, drops
+        self.rules: List[Rule] = []
+        self.mitm: List[str] = []
+        self.dropped: List[Tuple[str, str]] = []
+
+    def drop(self, reason: str, line: str = "") -> None:
+        self.drops[reason] += 1
+        self.dropped.append((reason, line))
+
+    def _arguments(self, text: str) -> str:
+        """填入模块参数的默认值, 清单里可以改 (设为 # 表示关掉对应的规则)"""
+        values: Dict[str, str] = {}
+        m = re.search(r"(?m)^#!arguments\s*=\s*(.+)$", text)
+        if m:
+            for item in re.findall(r'(?:"[^"]*"|[^,"])+', m.group(1)):
+                k, _, v = item.partition(":")
+                values[k.strip().strip('"')] = v.strip().strip('"')
+        values.update(self.conf.get("arguments", {}))
+        for k, v in values.items():
+            text = text.replace("{{{" + k + "}}}", v).replace("%" + k + "%", v)
+        return text
+
+    def parse(self, text: str) -> None:
+        text = self._arguments(text.replace("\ufeff", ""))
+        for edit in self.conf.get("edits", []):
+            if edit["find"] not in text:
+                print(f"[WARN] {self.conf['name']}: 找不到要修改的内容, 上游可能改了写法: {edit['find']}", file=sys.stderr)
+            text = text.replace(edit["find"], edit["replace"])
+        section = "qx" if self.conf.get("type") == "quanx_conf" else ""
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line[0] in "#;!" or line.startswith("//"):
                 continue
-
             if line.startswith("[") and line.endswith("]"):
-                sec_name = line[1:-1].strip().lower()
-                if sec_name in ("url rewrite",):
-                    current_section = "url_rewrite"
-                elif sec_name in ("rewrite",):
-                    current_section = "rewrite"
-                elif sec_name in ("header rewrite",):
-                    current_section = "header_rewrite"
-                elif sec_name in ("body rewrite",):
-                    current_section = "body_rewrite"
-                elif sec_name in ("rewrite_local",):
-                    current_section = "rewrite_local"
-                elif sec_name in ("mitm",):
-                    current_section = "mitm"
-                elif sec_name in ("map local", "map_local"):
-                    current_section = "map_local"
-                elif sec_name in ("script", "script_local"):
-                    current_section = "script"
-                elif sec_name in ("rule", "filter_local"):
-                    current_section = "rule"
-                else:
-                    current_section = "unknown"
+                section = SECTIONS.get(line[1:-1].strip().lower(), "")
                 continue
+            if section == "mitm" or re.match(r"(?i)hostname\s*=", line):
+                self._mitm(line)
+            elif section:
+                getattr(self, "_" + section)(line)
 
-            if current_section == "unknown":
-                continue
+    def _mitm(self, line: str) -> None:
+        key, _, value = line.partition("=")
+        if key.strip().lower() != "hostname":
+            return
+        for item in re.split(r"[,\s]+", value):
+            item = item.strip().lower()
+            if item and "%" not in item and "#" not in item and item.isascii():
+                self.mitm.append(item)
 
-            if current_section == "mitm" or self._is_hostname_line(line):
-                self._parse_mitm_line(line)
-                continue
+    def _add(self, section: str, line: str, pattern: str, effect: str, script: str = "") -> None:
+        fixed = fix_regex(pattern)
+        if fixed is None:
+            return self.drop("正则有环视等不支持的写法", line)
+        if fixed != pattern:
+            line = line.replace(pattern, fixed, 1)
+        if section in ("header", "body"):  # 查找用的第二个正则也有同样的写法
+            line = line.replace("(?>", "(?:")
+        self.rules.append(Rule(section, line, fixed, effect, self.index, script, samples_of(fixed), re.compile(fixed)))
 
-            if current_section == "rule":
-                self._parse_domain_rule_line(line)
-            elif current_section == "script":
-                self._parse_script_line(line)
-            elif current_section == "map_local":
-                self._parse_map_local_line(line)
-            elif current_section == "body_rewrite":
-                self._parse_body_rewrite_section_line(line)
-            elif current_section == "header_rewrite":
-                self._parse_header_rewrite_section_line(line)
-            elif current_section == "url_rewrite":
-                self._parse_url_rewrite_section_line(line)
-            elif current_section == "rewrite":
-                self._parse_loon_rewrite_section_line(line)
-            elif current_section == "rewrite_local":
-                self._parse_quanx_rewrite_line(line)
-            else:
-                # Auto-detect outside sections
-                self._parse_autodetect_line(line)
-
-    @staticmethod
-    def _is_hostname_line(line: str) -> bool:
-        if "=" not in line:
-            return False
-        left, _ = line.split("=", 1)
-        return left.strip().lower() == "hostname"
-
-    def _parse_mitm_line(self, line: str) -> None:
-        if "=" in line:
-            left, right = line.split("=", 1)
-            if left.strip().lower() != "hostname":
-                return
-            content = right
-        else:
-            content = line
-
-        # Strip trailing comment if any
-        for sep in (" #", " ;", " //", "\t#", "\t;", "\t//"):
-            idx = content.find(sep)
-            if idx != -1:
-                content = content[:idx]
-
-        for part in content.split(","):
-            item = part.strip()
-            while item.startswith("%"):
-                if "% " in item:
-                    item = item.split("% ", 1)[1].strip()
-                else:
-                    m = re.match(r"^%[A-Za-z0-9_]+%\s*(.*)$", item)
-                    if m:
-                        item = m.group(1).strip()
-                    else:
-                        break
-            if not item:
-                continue
-            item = item.lower()
-            if item.endswith("hostname") and len(item) > 8:
-                item = item[:-8]
-            # Validate basic hostname characters (allow leading '-', '*', '.', ':', alphanumeric, '-')
-            if any(c.isspace() for c in item) or any(ord(c) > 127 for c in item):
-                continue
-            self.mitm_hosts.append(item)
-
-    def _parse_domain_rule_line(self, line: str) -> None:
-        # Strip inline comment
-        for sep in (" //", " #", " ;", "\t//", "\t#", "\t;"):
-            idx = line.find(sep)
-            if idx != -1:
-                line = line[:idx].strip()
-
+    def _rule(self, line: str) -> None:
+        line = re.split(r"\s+(?://|#|;)", line)[0]
+        if line.upper().startswith("URL-REGEX"):
+            m = re.match(r'(?i)URL-REGEX\s*,\s*"?(.+?)"?\s*,\s*(REJECT[\w-]*)', line)
+            if not m:
+                return self.drop("分流等用不上的规则", line)
+            act = m.group(2).lower()
+            return self._add("url", f"{m.group(1)} - {REJECT_ALIAS.get(act, act)}", m.group(1), "stop")
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 3:
-            self.skipped_unsupported += 1
-            return
-
-        kind = parts[0].upper()
-        if kind == "URL-REGEX":
-            # In Surge [Rule], URL-REGEX may have commas inside the regex and optional quotes
-            policy_Idx = len(parts) - 1
-            # Sometimes trailing options like `no-resolve` or `extended-matching` exist; find REJECT policy
-            reject_pol = None
-            pattern_end = len(parts) - 1
-            for i in range(len(parts) - 1, 1, -1):
-                if parts[i].upper().startswith("REJECT"):
-                    reject_pol = parts[i].upper()
-                    pattern_end = i
-                    break
-            if not reject_pol:
-                self.skipped_unsupported += 1
-                return
-            raw_pattern = ",".join(parts[1:pattern_end]).strip()
-            if len(raw_pattern) >= 2 and raw_pattern[0] in ('"', "'") and raw_pattern[-1] == raw_pattern[0]:
-                raw_pattern = raw_pattern[1:-1]
-            checked = self.add_regex_checked(raw_pattern)
-            if not checked:
-                return
-            rtype = self._map_reject_policy(reject_pol)
-            self.url_rewrites.append((checked, "-", rtype))
-            return
-
-        mapped_kind = {
-            "DOMAIN": "DOMAIN",
-            "HOST": "DOMAIN",
-            "DOMAIN-SUFFIX": "DOMAIN-SUFFIX",
-            "HOST-SUFFIX": "DOMAIN-SUFFIX",
-            "DOMAIN-KEYWORD": "DOMAIN-KEYWORD",
-            "HOST-KEYWORD": "DOMAIN-KEYWORD",
-        }.get(kind)
-
-        if not mapped_kind:
-            self.skipped_unsupported += 1
-            return
-
+        kind = parts[0].upper().replace("HOST", "DOMAIN")
+        if kind not in ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD") or len(parts) < 3:
+            return self.drop("按 IP、端口或组合条件拦截, AdStop 用不上", line)
         if not parts[2].upper().startswith("REJECT"):
-            self.skipped_unsupported += 1
-            return
+            return self.drop("分流等用不上的规则", line)
+        name = parts[1].lower().lstrip(".")
+        if kind == "DOMAIN-KEYWORD" and re.fullmatch(r"\w[\w-]*(?:\.[\w-]+)*\.(?:com|cn|net|org|io|cc|me|so|tv|top|biz)", name):
+            kind = "DOMAIN-SUFFIX"  # 写的是完整域名, 按关键词匹配会误伤别的域名
+        self.rules.append(Rule("rule", f"{kind},{name},REJECT", "", "dns", self.index))
 
-        value = parts[1].strip().lower()
-        if mapped_kind == "DOMAIN-SUFFIX":
-            value = value.lstrip(".")
-        if not value:
-            return
-        self.domain_rules.append((mapped_kind, value))
+    def _simple(self, pattern: str, rest: List[str]) -> bool:
+        """拦截与重定向: 三种应用写法不同但含义一致, 统一写成 Surge 的三段式"""
+        act = rest[-1].lower()
+        act = REJECT_ALIAS.get(act, act)
+        if act in REJECTS and (len(rest) == 1 or rest[0] == "-"):
+            self._add("url", f"{pattern} - {act}", pattern, "stop")
+            return True
+        if len(rest) == 2:
+            code, target = (rest[0], rest[1]) if rest[0] in ("302", "307") else (rest[1], rest[0])
+            if code.lower() in ("302", "307", "header") and re.match(r"https?://", target):
+                self._add("url", f"{pattern} {target} {code.lower()}", pattern, "stop")
+                return True
+        return False
 
-    @staticmethod
-    def _map_reject_policy(policy: str) -> str:
-        p = policy.strip().lower()
-        if p in REJECT_ACTIONS:
-            return REJECT_ACTIONS[p]
-        if p.startswith("reject"):
-            return "reject"
-        return "reject"
-
-    def _parse_script_line(self, line: str) -> None:
-        first = line.split(None, 1)[0].lower() if line.split(None, 1) else ""
-        if first in ("http-response", "http-request"):
-            # Loon style: http-response <pattern> script-path=..., requires-body=1, tag=...
-            rest = line[len(first) :].lstrip()
-            parts = rest.split(None, 1)
-            if len(parts) < 2:
-                return
-            pattern, param_str = parts[0].strip('"'), parts[1]
-            params = split_params(param_str)
-            name = param_value(params, "tag") or ""
-            kind = first
-        elif first in ("cron", "generic", "network-changed", "event", "dns"):
-            self.skipped_unsupported += 1
-            return
-        else:
-            if "=" not in line:
-                return
-            name_part, param_str = line.split("=", 1)
-            params = split_params(param_str)
-            kind = (param_value(params, "type") or "").lower()
-            if kind not in ("http-response", "http-request"):
-                self.skipped_unsupported += 1
-                return
-            pattern_opt = param_value(params, "pattern")
-            if not pattern_opt:
-                return
-            pattern = pattern_opt
-            name = name_part.strip()
-
-        script_path = param_value(params, "script-path")
-        if not script_path:
-            return
-
-        checked_pattern = self.add_regex_checked(pattern)
-        if not checked_pattern:
-            return
-
-        if not name:
-            name = script_file_name(script_path)
-
-        req_body_val = (param_value(params, "requires-body") or "").lower()
-        requires_body = req_body_val in ("1", "true")
-
-        timeout_s = 0
-        timeout_val = param_value(params, "timeout")
-        if timeout_val:
-            try:
-                t_float = float(timeout_val)
-                if t_float > 0:
-                    timeout_s = max(1, int(round(t_float)))
-            except ValueError:
-                pass
-
-        max_size = 0
-        max_size_val = param_value(params, "max-size")
-        if max_size_val and max_size_val.isdigit():
-            max_size = int(max_size_val)
-
-        argument = param_value(params, "argument")
-
-        self.scripts.append(
-            ScriptRule(
-                name=name,
-                kind=kind,
-                pattern=checked_pattern,
-                script_path=script_path,
-                requires_body=requires_body,
-                timeout=timeout_s,
-                max_size=max_size,
-                argument=argument,
-            )
-        )
-
-    def _parse_map_local_line(self, line: str) -> None:
-        parts = line.split(None, 1)
-        if len(parts) < 2:
-            return
-        pattern, rest = parts[0], parts[1]
-        params = dict(scan_kv(rest))
-        data_type = params.get("data-type", "text").lower()
-        data = params.get("data")
-
-        if data_type == "tiny-gif":
-            data_str = ""
-        elif data_type in ("gif", "base64"):
-            if not data:
-                if data_type == "gif":
-                    data_str = ""
-                else:
-                    return
-            elif data.startswith(("http://", "https://", "file://", "/")):
-                self.skipped_unsupported += 1
-                return
-            else:
-                data_str = data
-        elif data_type in ("text", "json"):
-            if data is None:
-                return
-            if data.startswith(("http://", "https://", "file://", "/")):
-                self.skipped_unsupported += 1
-                return
-            data_str = data
-        else:
-            self.skipped_unsupported += 1
-            return
-
-        status_code = 200
-        if "status-code" in params:
-            try:
-                status_code = int(params["status-code"])
-            except ValueError:
-                return
-
-        header = params.get("header", "")
-        checked = self.add_regex_checked(pattern)
-        if not checked:
-            return
-
-        self.map_locals.append((checked, data_type, data_str, status_code, header))
-
-    def _parse_body_rewrite_section_line(self, line: str) -> None:
+    def _url(self, line: str) -> None:
         tokens = tokenize_line(line)
-        if len(tokens) < 2:
-            return
+        if len(tokens) < 2 or not self._simple(line.split()[0], tokens[1:]):
+            self.drop("写法无法识别", line)
 
-        first = tokens[0].lower()
-        if first in ("http-response-jq", "http-request-jq"):
-            self.skipped_unsupported += 1
-            return
+    def _map(self, line: str) -> None:
+        self._add("map", line, line.split()[0], "stop")
 
-        if first in ("http-response", "http-request"):
-            # Surge 5 format: http-response <url_regex> <find> <replace> [<find> <replace> ...]
-            if len(tokens) < 4 or len(tokens) % 2 == 1:
-                return
-            checked_url = self.add_regex_checked(tokens[1])
-            if not checked_url:
-                return
-            for i in range(2, len(tokens), 2):
-                find_pat = tokens[i]
-                rep_str = tokens[i + 1]
-                if rep_str.lower() in ("response-body", "request-body", "response-body-regex", "request-body-regex"):
-                    self.skipped_unsupported += 1
-                    continue
-                checked_find = self.add_regex_checked(find_pat, allow_non_ascii=True)
-                if not checked_find:
-                    continue
-                self.body_rewrites.append((first, checked_url, checked_find, rep_str))
-            return
-
-        # Older Surge format: <url_regex> [response-body] <find> <replace>
-        checked_url = self.add_regex_checked(tokens[0])
-        if not checked_url:
-            return
-        rest = tokens[1:]
-        if rest[0].lower() == "response-body" and len(rest) >= 3:
-            find_pat = rest[1]
-            rep_tokens = rest[2:]
-            if rep_tokens and rep_tokens[0].lower() == "response-body":
-                rep_tokens = rep_tokens[1:]
-            if not rep_tokens:
-                return
-            rep_str = " ".join(rep_tokens)
-        elif len(rest) >= 2:
-            find_pat, rep_str = rest[0], " ".join(rest[1:])
+    def _header(self, line: str) -> None:
+        tokens = line.split()
+        if tokens[0] in ("http-request", "http-response") and len(tokens) > 3:
+            self._add("header", line, tokens[1], "header")
         else:
-            return
-        if rep_str.lower() in ("response-body", "request-body"):
-            self.skipped_unsupported += 1
-            return
-        checked_find = self.add_regex_checked(find_pat, allow_non_ascii=True)
-        if not checked_find:
-            return
-        self.body_rewrites.append(("http-response", checked_url, checked_find, rep_str))
+            self.drop("写法无法识别", line)
 
-    def _parse_header_rewrite_section_line(self, line: str) -> None:
-        tokens = tokenize_line(line)
-        if len(tokens) < 3:
-            return
+    def _body(self, line: str) -> None:
+        tokens = line.split()
+        m = re.match(r"(http-(?:request|response))(-jq)?\s+(\S+)\s+(.+)$", line)
+        if not m or len(tokens) < 3:
+            return self.drop("写法无法识别", line)
+        effect = m.group(1)[5:]
+        if m.group(2):
+            expr = fix_jq(m.group(4))
+            if expr is None:
+                return self.drop("jq 写法不支持", line)
+            line = f"{m.group(1)}-jq {m.group(3)} {expr}"
+        elif len(tokenize_line(line)) % 2:
+            return self.drop("写法无法识别", line)
+        self._add("body", line, m.group(3), effect)
 
-        first = tokens[0].lower()
-        # Handle Surge 5 `http-request <pattern> header-del <name>` and `http-response <pattern> header-add <name> <val>`
-        if first in ("http-request", "http-response"):
-            if len(tokens) < 4:
-                return
-            prefix = "request" if first == "http-request" else "response"
-            pattern = tokens[1]
-            raw_op = tokens[2].lower()
-            rest = tokens[3:]
-            if raw_op in ("header-del", "request-header-del", "response-header-del"):
-                op = f"{prefix}-header-del"
-                header_name = rest[0]
-                header_val = ""
-            elif raw_op in ("header-add", "request-header-add", "response-header-add") and len(rest) >= 2:
-                op = f"{prefix}-header-add"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            elif raw_op in ("header-replace", "request-header-replace", "response-header-replace") and len(rest) >= 2:
-                op = f"{prefix}-header-replace"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            else:
-                self.skipped_unsupported += 1
-                return
+    def _script(self, line: str) -> None:
+        first = line.split(None, 1)[0].lower()
+        if first in ("http-request", "http-response"):  # Loon
+            _, pattern, rest = line.split(None, 2)
+            params, kind, section = split_params(rest), first, "script"
+        elif "=" in line:
+            params = split_params(line.split("=", 1)[1])
+            kind, section = (param_value(params, "type") or "").lower(), "script"
+            pattern = param_value(params, "pattern") or ""
         else:
-            pattern = tokens[0]
-            raw_op = tokens[1].lower()
-            rest = tokens[2:]
-            if raw_op in ("request-header-del", "header-del"):
-                op = "request-header-del"
-                header_name = rest[0]
-                header_val = ""
-            elif raw_op in ("request-header-add", "header-add") and len(rest) >= 2:
-                op = "request-header-add"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            elif raw_op in ("request-header-replace", "header-replace") and len(rest) >= 2:
-                op = "request-header-replace"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            elif raw_op == "response-header-del":
-                op = "response-header-del"
-                header_name = rest[0]
-                header_val = ""
-            elif raw_op == "response-header-add" and len(rest) >= 2:
-                op = "response-header-add"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            elif raw_op == "response-header-replace" and len(rest) >= 2:
-                op = "response-header-replace"
-                header_name = rest[0]
-                header_val = " ".join(rest[1:])
-            else:
-                self.skipped_unsupported += 1
-                return
+            return self.drop("写法无法识别", line)
+        path = param_value(params, "script-path") or ""
+        if kind not in ("http-request", "http-response") or not pattern or not path:
+            return self.drop("定时脚本等用不上的脚本", line)
+        self._add(section, line, pattern.strip('"'), kind[5:], path)
 
-        checked = self.add_regex_checked(pattern)
-        if not checked:
-            return
-        header_name = header_name.strip().strip("'").strip('"')
-        header_val = header_val.strip().strip("'").strip('"')
-        self.header_rewrites.append((checked, op, header_name, header_val))
-
-    def _parse_url_rewrite_section_line(self, line: str, allow_fallback: bool = True) -> None:
+    def _loon(self, line: str) -> None:
         tokens = tokenize_line(line)
-        if len(tokens) < 2:
+        if len(tokens) < 2 or self._simple(line.split()[0], tokens[1:]):
             return
-        pattern = tokens[0]
-        rest = tokens[1:]
-
-        if len(rest) == 1:
-            act = rest[0].lower()
-            if act in REJECT_ACTIONS:
-                checked = self.add_regex_checked(pattern)
-                if checked:
-                    self.url_rewrites.append((checked, "-", REJECT_ACTIONS[act]))
-                return
-        elif len(rest) == 2:
-            target, kind = rest[0], rest[1].lower()
-            if kind in ("302", "307", "header") and target.startswith(("http://", "https://")):
-                checked = self.add_regex_checked(pattern)
-                if checked:
-                    norm_kind = "302" if kind == "header" else kind
-                    self.url_rewrites.append((checked, target, norm_kind))
-                return
-            if kind in REJECT_ACTIONS:
-                checked = self.add_regex_checked(pattern)
-                if checked:
-                    self.url_rewrites.append((checked, "-", REJECT_ACTIONS[kind]))
-                return
-
-        if allow_fallback:
-            self._parse_autodetect_line(line, from_url_rewrite=True)
+        act = tokens[1].lower()
+        if act.startswith(("response-body", "mock-response")):
+            self._add("loon", line, line.split()[0], "stop" if act.startswith("mock") else "response")
         else:
-            self.skipped_unsupported += 1
+            self.drop("写法无法识别", line)
 
-    def _parse_loon_rewrite_section_line(self, line: str, allow_fallback: bool = True) -> None:
+    def _qx(self, line: str) -> None:
         tokens = tokenize_line(line)
-        if len(tokens) < 2:
+        if len(tokens) < 3 or tokens[1].lower() != "url":
+            return self.drop("写法无法识别", line)
+        pattern, rest = line.split()[0], tokens[2:]
+        if self._simple(pattern, rest):
             return
-        pattern = tokens[0]
-        rest = tokens[1:]
-        kw = rest[0].lower()
-
-        if kw in REJECT_ACTIONS and len(rest) == 1:
-            checked = self.add_regex_checked(pattern)
-            if checked:
-                self.url_rewrites.append((checked, "-", REJECT_ACTIONS[kw]))
-            return
-        if kw in ("302", "307") and len(rest) == 2 and rest[1].startswith(("http://", "https://")):
-            checked = self.add_regex_checked(pattern)
-            if checked:
-                self.url_rewrites.append((checked, rest[1], kw))
-            return
-        if kw.startswith(("header-", "request-header-", "response-header-")):
-            self._parse_header_rewrite_section_line(line)
-            return
-        if kw == "response-body" and len(rest) >= 3:
-            self._parse_body_rewrite_section_line(line)
-            return
-        if kw.startswith(("response-body-json-", "request-body-json-", "echo-response", "mock-response-body")):
-            self.skipped_unsupported += 1
-            return
-
-        if allow_fallback:
-            self._parse_url_rewrite_section_line(line, allow_fallback=False)
-        else:
-            self.skipped_unsupported += 1
-
-    def _parse_quanx_rewrite_line(self, line: str) -> None:
-        tokens = tokenize_line(line)
-        if len(tokens) < 2:
-            return
-        pattern = tokens[0]
-        rest = tokens[1:]
-        if rest[0].lower() == "url":
-            rest = rest[1:]
-        if not rest:
-            return
-
         act = rest[0].lower()
-        if act in REJECT_ACTIONS:
-            checked = self.add_regex_checked(pattern)
-            if checked:
-                self.url_rewrites.append((checked, "-", REJECT_ACTIONS[act]))
-            return
-
-        if act in ("302", "307") and len(rest) >= 2 and rest[1].startswith(("http://", "https://")):
-            checked = self.add_regex_checked(pattern)
-            if checked:
-                self.url_rewrites.append((checked, rest[1], act))
-            return
-
-        if act in ("response-body", "response-body-regex", "request-body", "request-body-regex") and len(rest) >= 3:
-            checked_url = self.add_regex_checked(pattern)
-            if not checked_url:
-                return
-            find_pat = rest[1]
-            rep_tokens = rest[2:]
-            if rep_tokens and rep_tokens[0].lower() in (
-                "response-body",
-                "response-body-regex",
-                "request-body",
-                "request-body-regex",
-            ):
-                rep_tokens = rep_tokens[1:]
-            if not rep_tokens:
-                return
-            rep_str = " ".join(rep_tokens)
-            checked_find = self.add_regex_checked(find_pat, allow_non_ascii=True)
-            if not checked_find:
-                return
-            direction = "http-response" if act.startswith("response") else "http-request"
-            self.body_rewrites.append((direction, checked_url, checked_find, rep_str))
-            return
-
-        if act in (
-            "script-response-body",
-            "script-request-body",
-            "script-response-header",
-            "script-request-header",
-        ) and len(rest) >= 2:
-            checked_url = self.add_regex_checked(pattern)
-            if not checked_url:
-                return
-            script_path = rest[1]
-            kind = "http-response" if "response" in act else "http-request"
-            requires_body = act.endswith("-body")
-            self.scripts.append(
-                ScriptRule(
-                    name=script_file_name(script_path),
-                    kind=kind,
-                    pattern=checked_url,
-                    script_path=script_path,
-                    requires_body=requires_body,
-                )
-            )
-            return
-
-        if act in ("request-header", "response-header") and len(rest) >= 3:
-            # Check if QX regex header deletion: e.g. `(\r\n)If-None-Match:.+(\r\n) request-header $1`
-            # or setting empty value `(\r\n)Cookie:.+(\r\n) request-header $1Cookie:$2`
-            raw_find = rest[1]
-            raw_rep = " ".join(rest[2:])
-            prefix = "request" if act == "request-header" else "response"
-            m = re.match(r"^\(\\r\\n\)([A-Za-z0-9_-]+):\.\+\(\\r\\n\)$", raw_find)
-            if m:
-                h_name = m.group(1)
-                if raw_rep in (
-                    f"{act} $1$2",
-                    f"{act} $1",
-                    f"{act} $1{h_name}:$2",
-                    "$1$2",
-                    "$1",
-                ):
-                    checked_url = self.add_regex_checked(pattern)
-                    if checked_url:
-                        self.header_rewrites.append((checked_url, f"{prefix}-header-del", h_name, ""))
-                    return
-            self.skipped_unsupported += 1
-            return
-
-        self.skipped_unsupported += 1
-
-    def _parse_autodetect_line(self, line: str, from_url_rewrite: bool = False) -> None:
-        if re.match(
-            r"^(?:DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|HOST|HOST-SUFFIX|HOST-KEYWORD|IP-CIDR|IP-CIDR6|IP-ASN|GEOIP|USER-AGENT|URL-REGEX)\s*,",
-            line,
-            re.IGNORECASE,
-        ):
-            self._parse_domain_rule_line(line)
-            return
-        tokens = tokenize_line(line)
-        if len(tokens) < 2:
-            return
-        if tokens[1].lower() == "url":
-            self._parse_quanx_rewrite_line(line)
-        elif tokens[0].lower() in ("http-response", "http-request"):
-            self._parse_body_rewrite_section_line(line)
-        elif tokens[1].lower() == "response-body":
-            self._parse_body_rewrite_section_line(line)
-        else:
-            self._parse_loon_rewrite_section_line(line, allow_fallback=not from_url_rewrite)
+        effects = {"script-response-body": "response", "script-request-body": "request", "response-body": "response",
+                   "script-request-header": "request", "script-response-header": "response",
+                   "jsonjq-response-body": "response", "script-echo-response": "stop", "echo-response": "stop"}
+        if act not in effects:
+            return self.drop("写法无法识别", line)
+        self._add("qx", line, pattern, effects[act], rest[1] if act.startswith("script-") else "")
 
 
-def parse_del_patterns(del_file: Optional[Path]) -> Tuple[Set[str], List[re.Pattern]]:
-    substrings: Set[str] = set()
-    regexes: List[re.Pattern] = []
-    if not del_file or not del_file.exists():
-        return substrings, regexes
-
-    for raw in del_file.read_text(encoding="utf-8").splitlines():
-        line = raw.strip().replace("\ufeff", "")
-        if not line or line.startswith("#") or line.startswith("!"):
-            continue
-        if len(line) >= 2 and line.startswith("/") and line.endswith("/"):
-            try:
-                regexes.append(re.compile(line[1:-1], re.IGNORECASE))
-            except re.error:
-                pass
-        else:
-            substrings.add(line.lower())
-    return substrings, regexes
+# ---------------------------------------------------------------- 筛选与去重
 
 
-def is_excluded(text: str, substrings: Set[str], regexes: List[re.Pattern]) -> bool:
-    low = text.lower()
-    if any(sub in low for sub in substrings):
-        return True
-    if any(rx.search(text) for rx in regexes):
-        return True
-    return False
+# 哪条规则的主机名部分能匹配这些不相干的网站, 就说明它没有限定域名
+UNRELATED = ("zz.example.org", "www.zz-site.cn", "m.zzsite.com", "zz.zz.com.cn", "zz.cn")
 
 
-def dedupe_and_filter(
-    collector: RuleCollector,
-    del_substrings: Set[str],
-    del_regexes: List[re.Pattern],
-) -> RuleCollector:
-    out = RuleCollector(
-        skipped_unsupported=collector.skipped_unsupported,
-        skipped_invalid_regex=collector.skipped_invalid_regex,
-    )
+class Filters:
+    def __init__(self, conf: Dict, del_file: Optional[Path]):
+        self.scripts = [(re.compile(r["match"], re.I), r["reason"]) for r in conf.get("drop_scripts", [])]
+        self.rules = [(re.compile(r["match"], re.I), r["reason"]) for r in conf.get("drop_rules", [])]
+        self.ad_domains = re.compile("|".join(conf.get("ad_domains", [])) or "", re.I)
+        self.hosts = re.compile("|".join(f"(?:{h})" for h in conf.get("private_hosts", [])) or r"(?!)", re.I)
+        self.plain: List[str] = []
+        self.regexes: List[re.Pattern] = []
+        if del_file and del_file.exists():
+            for raw in del_file.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line[0] in "#!":
+                    continue
+                if len(line) > 2 and line[0] == line[-1] == "/":
+                    self.regexes.append(re.compile(line[1:-1], re.I))
+                else:
+                    self.plain.append(line.lower())
 
-    # 1. Domain rules: deduplicate & prune subdomains covered by DOMAIN-SUFFIX
-    seen_domains: Set[Tuple[str, str]] = set()
-    suffixes: Set[str] = set()
-    temp_domains: List[Tuple[str, str]] = []
-    for rtype, val in collector.domain_rules:
-        line_repr = f"{rtype},{val},REJECT"
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        key = (rtype, val)
-        if key in seen_domains:
-            continue
-        seen_domains.add(key)
-        temp_domains.append(key)
-        if rtype == "DOMAIN-SUFFIX":
-            suffixes.add(val)
+    def custom(self, text: str) -> bool:
+        plain = text.replace("\\", "")  # 规则里的 a\.com 也能用 a.com 匹配到
+        return any(p in t.lower() for p in self.plain for t in (text, plain)) or any(r.search(t) for r in self.regexes for t in (text, plain))
 
-    for rtype, val in temp_domains:
-        if rtype == "DOMAIN":
-            if any(val == s or val.endswith(f".{s}") for s in suffixes):
+    def reason(self, rule: Rule) -> Optional[str]:
+        if self.custom(rule.line):
+            return "自定义剔除"
+        for rx, why in self.rules:
+            if rx.search(rule.line):
+                return why
+        if rule.script:
+            for rx, why in self.scripts:
+                if rx.search(rule.script):
+                    return why
+        if rule.effect == "dns":
+            # 按域名拦截对全家生效, 只留名字明确是广告的
+            name = rule.line.split(",")[1]
+            clear = self.ad_domains.search(name) and not self.hosts.search(name)
+            return None if clear else "域名规则会影响全家, 这条不像专门的广告域名"
+        hosts = rule.hosts()
+        if not hosts:
+            return "端口不是 80 和 443, 或网址写法无效"
+        if all(self.hosts.search(h) for h in hosts) or self.hosts.search(rule.pattern.replace("\\", "")):
+            return "银行、支付、证券、政务等敏感域名"
+        part = host_regex(rule.pattern)
+        if part and any(re.fullmatch(part, probe, re.I) for probe in UNRELATED):
+            return "没有限定域名, 容易误伤"
+        return None
+
+
+def base(host: str) -> str:
+    return host if re.fullmatch(r"[\d.]+", host) or ":" in host else ".".join(host.split(".")[-2:])
+
+
+class Coverage:
+    """已收下的规则, 用来判断后面来源的规则是不是重复"""
+
+    def __init__(self) -> None:
+        self.by_base: Dict[str, List[Rule]] = defaultdict(list)
+
+    def add(self, rule: Rule) -> None:
+        for b in {base(h) for h in rule.hosts()}:
+            self.by_base[b].append(rule)
+
+    def duplicate(self, rule: Rule) -> bool:
+        near = {id(r): r for h in rule.hosts() for r in self.by_base.get(base(h), ())}
+        near = [r for r in near.values() if r.source != rule.source]
+        if not near or not rule.samples:
+            return False
+        stops = [r for r in near if r.effect == "stop"]
+        edits = [r for r in near if r.effect in ("request", "response")]
+        if all(any(r.rx.search(s) for r in stops) for s in rule.samples):
+            return True
+        touch = [r for r in edits if any(rule.rx.search(s) for s in r.samples) or any(r.rx.search(s) for s in rule.samples)]
+        if rule.effect == "stop":
+            # 前面的来源在精细处理这个接口, 整个拦掉会让它失效
+            return bool(touch)
+        same = [r for r in touch if r.effect == rule.effect]
+        hit = sum(any(r.rx.search(s) for r in same) for s in rule.samples)
+        return bool(same) and (hit * 2 >= len(rule.samples) or all(any(rule.rx.search(s) for s in r.samples) for r in same))
+
+
+def merge(sources: List[Source]) -> List[Rule]:
+    kept: List[Rule] = []
+    seen: Set[Tuple[str, str]] = set()
+    cover = Coverage()
+    suffixes = {r.line.split(",")[1] for s in sources for r in s.rules if r.line.startswith("DOMAIN-SUFFIX,")}
+    for src in sources:
+        fresh: List[Rule] = []
+        for rule in src.rules:
+            key = (rule.section, rule.line)
+            if key in seen:
+                src.drop("重复", rule.line)
                 continue
-        elif rtype == "DOMAIN-SUFFIX":
-            if any(val != s and val.endswith(f".{s}") for s in suffixes):
+            seen.add(key)
+            if rule.effect == "dns":
+                kind, name, _ = rule.line.split(",")
+                labels = name.split(".")
+                parents = {".".join(labels[i:]) for i in range(0 if kind == "DOMAIN" else 1, len(labels))}
+                if kind != "DOMAIN-KEYWORD" and parents & suffixes:
+                    src.drop("重复", rule.line)
+                    continue
+            elif cover.duplicate(rule):
+                src.drop("重复", rule.line)
                 continue
-        out.domain_rules.append((rtype, val))
-
-    # 2. URL Rewrites: deduplicate by pattern, preferring more specific reject types over plain `reject`
-    # Priority: 302/307 > reject-dict/reject-array/reject-img/reject-200/reject-204 > reject
-    def url_action_priority(target: str, rtype: str) -> int:
-        if rtype in ("302", "307"):
-            return 3
-        if rtype in ("reject-dict", "reject-array", "reject-img", "reject-tinygif", "reject-200", "reject-204"):
-            return 2
-        return 1
-
-    url_by_pattern: Dict[str, Tuple[str, str, str]] = {}
-    for pattern, target, rtype in collector.url_rewrites:
-        line_repr = f"{pattern} {target} {rtype}"
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        existing = url_by_pattern.get(pattern)
-        if existing is None or url_action_priority(target, rtype) > url_action_priority(existing[1], existing[2]):
-            url_by_pattern[pattern] = (pattern, target, rtype)
-    out.url_rewrites = list(url_by_pattern.values())
-
-    # 3. Header Rewrites: deduplicate by (pattern, op, header_name.lower(), header_val)
-    seen_headers: Set[Tuple[str, str, str, str]] = set()
-    for pattern, op, hname, hval in collector.header_rewrites:
-        line_repr = f"{pattern} {op} {hname} {hval}".strip()
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        key = (pattern, op, hname.lower(), hval)
-        if key not in seen_headers:
-            seen_headers.add(key)
-            out.header_rewrites.append((pattern, op, hname, hval))
-
-    # 4. Body Rewrites: deduplicate by (direction, pattern, find, replace)
-    seen_bodies: Set[Tuple[str, str, str, str]] = set()
-    for direction, pattern, find_pat, rep_str in collector.body_rewrites:
-        line_repr = f"{direction} {pattern} {find_pat} {rep_str}"
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        key = (direction, pattern, find_pat, rep_str)
-        if key not in seen_bodies:
-            seen_bodies.add(key)
-            out.body_rewrites.append(key)
-
-    # 5. Map Local: deduplicate by pattern
-    seen_map_local: Set[str] = set()
-    for item in collector.map_locals:
-        pattern, data_type, data_str, status_code, header = item
-        line_repr = f'{pattern} data-type={data_type} data="{data_str}"'
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        if pattern not in seen_map_local:
-            seen_map_local.add(pattern)
-            out.map_locals.append(item)
-
-    # 6. Scripts: deduplicate by (kind, pattern, script_path)
-    seen_scripts: Dict[Tuple[str, str, str], ScriptRule] = {}
-    for s in collector.scripts:
-        line_repr = s.format_surge()
-        if is_excluded(line_repr, del_substrings, del_regexes):
-            continue
-        key = (s.kind, s.pattern, s.script_path)
-        existing = seen_scripts.get(key)
-        if existing is None:
-            seen_scripts[key] = s
-        else:
-            # Prefer entry that has argument/timeout/requires_body
-            if (s.argument and not existing.argument) or (s.requires_body and not existing.requires_body):
-                seen_scripts[key] = s
-    out.scripts = list(seen_scripts.values())
-
-    # 7. MITM Hostnames: deduplicate & filter exclusions
-    seen_hosts: Set[str] = set()
-    neg_hosts: List[str] = []
-    pos_hosts: List[str] = []
-    for h in collector.mitm_hosts:
-        if is_excluded(h, del_substrings, del_regexes):
-            continue
-        if h in seen_hosts:
-            continue
-        seen_hosts.add(h)
-        if h.startswith("-"):
-            neg_hosts.append(h)
-        else:
-            pos_hosts.append(h)
-    out.mitm_hosts = neg_hosts + pos_hosts
-
-    return out
+            fresh.append(rule)
+        for rule in fresh:
+            if rule.effect != "dns":
+                cover.add(rule)
+        kept += fresh
+    return kept
 
 
-def mirror_scripts(
-    scripts: List[ScriptRule],
-    scripts_out_dir: Path,
-    mirror_base_url: str,
-    seed_scripts_dir: Optional[Path],
-    timeout: int,
-    user_agent: str,
-    retries: int,
-    retry_backoff: float,
-) -> Tuple[Dict[str, str], int, int]:
-    """
-    Download and mirror referenced JS scripts into `scripts_out_dir`.
-    Returns (url_to_mirrored_url_map, mirrored_count, fallback_count).
-    """
-    scripts_out_dir.mkdir(parents=True, exist_ok=True)
-    unique_urls: List[str] = []
-    seen_u: Set[str] = set()
-    for s in scripts:
-        if s.script_path.startswith(("http://", "https://")) and s.script_path not in seen_u:
-            seen_u.add(s.script_path)
-            unique_urls.append(s.script_path)
+def glob_rx(pattern: str) -> re.Pattern:
+    if pattern.startswith("*."):
+        return re.compile(r"(?:.+\.)?" + re.escape(pattern[2:]).replace(r"\*", ".*").replace(r"\?", ".") + r"\Z")
+    return re.compile(re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".") + r"\Z")
 
-    used_filenames: Dict[str, str] = {}  # filename -> sha256
-    url_map: Dict[str, str] = {}
-    mirrored_ok = 0
-    fallback_cnt = 0
 
-    def _download_one(url: str) -> Tuple[str, str, Optional[bytes]]:
-        base_name = script_file_name(url)
-        if not base_name.endswith(".js"):
-            base_name = f"{base_name}.js"
-        base_name = re.sub(r"[^A-Za-z0-9._-]", "_", base_name)
+def choose_mitm(sources: List[Source], rules: List[Rule], filters: Filters) -> Tuple[List[str], List[Rule]]:
+    """只解密真正有规则要处理的域名; 同时去掉永远碰不到的 https 规则"""
+    web = [r for r in rules if r.effect != "dns"]
+    https = [r for r in web if any(s.startswith("https") for s in r.samples)]
+    hosts = {h for r in https for h in r.hosts()}
+    parts = {p for p in (host_regex(r.pattern) for r in https) if p}
+    part_rx = []
+    for p in parts:
         try:
-            data, _ = fetch_bytes(
-                {"url": url},
-                timeout=timeout,
-                user_agent=user_agent,
-                retries=retries,
-                retry_backoff=retry_backoff,
-            )
-            return url, base_name, data
-        except SourceFetchError as exc:
-            print(f"[WARN] script mirror fetch failed for {url}: {exc}", file=sys.stderr)
-            if seed_scripts_dir and (seed_scripts_dir / base_name).exists():
-                return url, base_name, (seed_scripts_dir / base_name).read_bytes()
-            return url, base_name, None
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(_download_one, unique_urls))
-
-    for url, base_name, data in results:
-        if not data:
-            fallback_cnt += 1
+            part_rx.append(re.compile(rf"(?:{p})(?::\d+)?\Z"))
+        except re.error:
+            pass
+    keep: List[str] = []
+    mine = {h for s in sources if s.index == CUSTOM for h in s.mitm}
+    for item in dict.fromkeys(h for s in sources for h in s.mitm):
+        if item in mine:  # 自己加的不做筛选
+            keep.append(item)
             continue
+        name, _, port = item.lstrip("-").partition(":")
+        if port not in ("", "443"):
+            continue
+        if filters.custom(item) or filters.hosts.search(name):
+            continue
+        if item.startswith("-"):
+            keep.append(item)
+            continue
+        rx = glob_rx(name)
+        trial = [name.replace("*", c) for c in ("a", "api", "1")] if "*" in name else [name]
+        if any(rx.match(h) for h in hosts) or any(p.match(t) for p in part_rx for t in trial):
+            keep.append(item)
+    positive = [(k, glob_rx(k.split(":")[0])) for k in keep if not k.startswith("-")]
+    wide = [rx for k, rx in positive if k.startswith("*.")]
+    keep = [k for k in keep if k.startswith("-") or not any(rx.match(k.split(":")[0]) and glob_rx(k.split(":")[0]) != rx for rx in wide)]
+    negative = [glob_rx(k[1:]) for k in keep if k.startswith("-") and any(rx.match(k[1:]) for _, rx in positive)]
+    keep = [k for k in keep if not k.startswith("-") or any(rx.match(k[1:]) for _, rx in positive)]
+    dead = []
+    for r in web:
+        if any(not s.startswith("https") for s in r.samples):
+            continue
+        part = host_regex(r.pattern)
+        reachable = any(rx.match(h) for h in r.hosts() for _, rx in positive)
+        if not reachable and part:
+            try:
+                prx = re.compile(rf"(?:{part})(?::\d+)?\Z")
+                reachable = any(prx.match(k) for k, _ in positive if "*" not in k)
+            except re.error:
+                reachable = True
+        if not reachable:
+            dead.append(r)
+    return sorted(k for k in keep if k.startswith("-")) + sorted(k for k in keep if not k.startswith("-")), dead
 
-        sha = hashlib.sha256(data).hexdigest()[:8]
-        final_name = base_name
-        if final_name in used_filenames and used_filenames[final_name] != sha:
-            stem = final_name[:-3] if final_name.endswith(".js") else final_name
-            final_name = f"{stem}-{sha}.js"
-        used_filenames[final_name] = sha
 
-        write_bytes_atomic(scripts_out_dir / final_name, data)
-        if mirror_base_url:
-            url_map[url] = f"{mirror_base_url.rstrip('/')}/{final_name}"
-        else:
-            url_map[url] = url
-        mirrored_ok += 1
-
-    return url_map, mirrored_ok, fallback_cnt
+# ---------------------------------------------------------------- 脚本镜像与审查
 
 
-def render_sgmodule(
-    collector: RuleCollector,
-    url_map: Dict[str, str],
-    source_names: List[str],
-) -> str:
-    now_str = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S CST")
-    total_rewrites = (
-        len(collector.url_rewrites)
-        + len(collector.header_rewrites)
-        + len(collector.body_rewrites)
-        + len(collector.map_locals)
-        + len(collector.scripts)
-    )
+def strip_comments(code: str) -> str:
+    code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+    return re.sub(r"(?m)(^|[^:\"'\\])//.*$", r"\1", code)
 
-    lines: List[str] = [
-        "#!name=OClash AdStop Merged Rules",
-        f"#!desc=AdStop 去广告重写/脚本/MITM 聚合模块 | 更新时间: {now_str} | 重写与脚本: {total_rewrites} 条 | 域名规则: {len(collector.domain_rules)} 条 | MITM 域名: {len(collector.mitm_hosts)} 个",
-        f"# Upstream sources ({len(source_names)}): {', '.join(source_names)}",
-        "",
-    ]
 
-    if collector.domain_rules:
-        lines.append("[Rule]")
-        for rtype, val in collector.domain_rules:
-            lines.append(f"{rtype},{val},REJECT")
+def review_script(code: str, allowed: Iterable[str]) -> Optional[str]:
+    """静态检查: 看不懂的、会连到清单以外服务器的都不收"""
+    body = strip_comments(code)
+    if re.search(r"_0x[0-9a-f]{4}|jsjiami", body):
+        return "脚本混淆过, 看不出内容"
+    if "new DOMParser" in body:
+        return "脚本要在网页环境里运行, AdStop 没有"
+    if re.search(r"\$httpClient|\$task\.fetch|\.fetch\(", body):
+        hosts = set(re.findall(r"https?://([\w-]+(?:\.[\w-]+)+)", body))
+        extra = sorted(h for h in hosts if not any(h == a or h.endswith("." + a) for a in allowed))
+        if extra:
+            return "脚本会连其他服务器: " + ", ".join(extra[:4])
+    return None
+
+
+RAW = re.compile(r"^https://github\.com/([^/]+/[^/]+)/raw/(?:refs/heads/)?")
+
+
+def resource_urls(rule: Rule) -> List[str]:
+    if rule.script:
+        return [rule.script]
+    return re.findall(r'data="(https?://[^"\s]+)"', rule.line) if rule.section == "map" else []
+
+
+def mirror(rules: List[Rule], conf: Dict, out_dir: Path, seed: Optional[Path], fetch_conf: Dict) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """下载脚本等文件到自己的分支。返回 (原地址 -> 新地址, 原地址 -> 不收的原因)"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    urls = list(dict.fromkeys(u for r in rules for u in resource_urls(r)))
+    allowed = conf.get("script_hosts", [])
+    names: Dict[str, str] = {}
+    for url in urls:  # 同名不同地址时加上地址的摘要, 文件名每次都一样
+        name = re.sub(r"[^\w.-]", "_", url.split("?")[0].rsplit("/", 1)[-1]) or "file"
+        if name.lower() in {n.lower() for n in names.values()}:
+            stem, _, ext = name.rpartition(".")
+            name = f"{stem}-{hashlib.sha1(url.encode()).hexdigest()[:8]}.{ext}"
+        names[url] = name
+
+    def load(url: str) -> Tuple[str, Optional[bytes], str]:
+        try:
+            data = fetch_bytes({"url": RAW.sub(r"https://raw.githubusercontent.com/\1/", url)}, **fetch_conf)[0]
+            why = review_script(data.decode("utf-8", "replace"), allowed) if names[url].endswith(".js") else None
+            if why is None:
+                return url, data, ""
+        except SourceFetchError:
+            why = "脚本已失效 (下载不到)"
+        old = seed / names[url] if seed else None
+        if old and old.exists():  # 上游失效或新版本没通过检查: 继续用上一次通过检查的版本
+            data = old.read_bytes()
+            if not names[url].endswith(".js") or review_script(data.decode("utf-8", "replace"), allowed) is None:
+                print(f"[WARN] {url}: {why}, 继续用上一版", file=sys.stderr)
+                return url, data, ""
+        return url, None, why
+
+    mapping, refused = {}, {}
+    with ThreadPoolExecutor(8) as pool:
+        for url, data, why in pool.map(load, urls):
+            if data is None:
+                refused[url] = why
+                continue
+            (out_dir / names[url]).write_bytes(data)
+            mapping[url] = f"{conf['script_mirror_base_url'].rstrip('/')}/{names[url]}"
+    return mapping, refused
+
+
+# ---------------------------------------------------------------- 输出
+
+
+def render(rules: List[Rule], mitm: List[str], sources: List[Source], mapping: Dict[str, str]) -> str:
+    now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+    web = sum(r.effect != "dns" for r in rules)
+    lines = ["#!name=去广告合集", "#!author=" + "、".join(dict.fromkeys(s.conf["name"].split()[0] for s in sources)), f"#!desc=由 {len(sources)} 个来源合并, 共 {web} 条网址规则、{len(mitm)} 个解密域名, 更新于 {now}",
+             "#!homepage=https://github.com/zzaolv/OClash", ""]
+    for section, title in OUTPUT:
+        part = [r for r in rules if r.section == section]
+        if not part:
+            continue
+        lines.append(title)
+        for src in sources:
+            mine = [r for r in part if r.source == src.index]
+            if mine:
+                lines.append(f"# {src.conf['name']}")
+            for r in mine:
+                line = r.line
+                for url in resource_urls(r):
+                    line = line.replace(url, mapping[url])
+                lines.append(line)
         lines.append("")
-
-    if collector.url_rewrites:
-        lines.append("[URL Rewrite]")
-        for pattern, target, rtype in collector.url_rewrites:
-            lines.append(f"{format_token(pattern)} {format_token(target)} {rtype}")
-        lines.append("")
-
-    if collector.header_rewrites:
-        lines.append("[Header Rewrite]")
-        for pattern, op, hname, hval in collector.header_rewrites:
-            if hval:
-                lines.append(f"{format_token(pattern)} {op} {format_token(hname)} {format_token(hval)}")
-            else:
-                lines.append(f"{format_token(pattern)} {op} {format_token(hname)}")
-        lines.append("")
-
-    if collector.body_rewrites:
-        lines.append("[Body Rewrite]")
-        for direction, pattern, find_pat, rep_str in collector.body_rewrites:
-            lines.append(
-                f"{direction} {format_token(pattern)} {format_token(find_pat)} {format_token(rep_str)}"
-            )
-        lines.append("")
-
-    if collector.map_locals:
-        lines.append("[Map Local]")
-        for pattern, data_type, data_str, status_code, header in collector.map_locals:
-            parts = [pattern, f"data-type={data_type}"]
-            if data_type != "tiny-gif" and (data_str or data_type in ("text", "json")):
-                escaped_data = data_str.replace("\\", "\\\\").replace('"', '\\"')
-                parts.append(f'data="{escaped_data}"')
-            if status_code != 200:
-                parts.append(f"status-code={status_code}")
-            if header:
-                escaped_hdr = header.replace("\\", "\\\\").replace('"', '\\"')
-                parts.append(f'header="{escaped_hdr}"')
-            lines.append(" ".join(parts))
-        lines.append("")
-
-    if collector.scripts:
-        lines.append("[Script]")
-        for s in collector.scripts:
-            resolved = url_map.get(s.script_path, s.script_path)
-            lines.append(s.format_surge(resolved))
-        lines.append("")
-
-    if collector.mitm_hosts:
-        lines.append("[MITM]")
-        lines.append(f"hostname = %APPEND% {', '.join(collector.mitm_hosts)}")
-        lines.append("")
-
+    lines += ["[MITM]", "hostname = %APPEND% " + ", ".join(mitm), ""]
     return "\n".join(lines)
 
 
-def validate_output_sgmodule(text: str) -> None:
-    """
-    Verify that the rendered .sgmodule has 0 skipped and 0 unsupported lines
-    according to AdStop's RuleParser (adstop/src/rule/parser.rs).
-    """
-    check = RuleCollector()
-    check.parse_document(text)
-    if check.skipped_unsupported > 0 or check.skipped_invalid_regex > 0:
-        raise RuntimeError(
-            f"Generated sgmodule failed self-validation: "
-            f"skipped_unsupported={check.skipped_unsupported}, "
-            f"skipped_invalid_regex={check.skipped_invalid_regex}"
-        )
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build OClash AdStop merged sgmodule and mirror scripts")
-    parser.add_argument("--config", default="adstop/sources.json", help="Path to sources.json")
-    parser.add_argument("--output-dir", default="dist/adstop", help="Output directory for adstop.sgmodule and scripts/")
-    parser.add_argument("--seed-scripts-dir", default="", help="Optional directory of previously mirrored scripts")
-    parser.add_argument("--no-mirror-scripts", action="store_true", help="Skip downloading and mirroring JS scripts")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config", default="adstop/sources.json")
+    ap.add_argument("--output-dir", default="dist/adstop")
+    ap.add_argument("--seed-scripts-dir", default="", help="上一次发布的脚本目录")
+    args = ap.parse_args()
 
-    repo_root = Path(__file__).resolve().parent.parent
-    conf_path = repo_root / args.config
-    conf = json.loads(conf_path.read_text(encoding="utf-8"))
+    root = Path(__file__).resolve().parent.parent
+    conf = json.loads((root / args.config).read_text(encoding="utf-8"))
+    glob = conf["globals"]
+    fetch_conf = {"timeout": glob.get("request_timeout", 30), "user_agent": glob.get("user_agent", "curl/8"),
+                  "retries": glob.get("request_retries", 3), "retry_backoff": glob.get("request_retry_backoff_seconds", 1.5)}
 
-    globals_conf = conf.get("globals", {})
-    timeout = int(globals_conf.get("request_timeout", 30))
-    user_agent = str(globals_conf.get("user_agent", "OClash AdStop Rules Auto Builder/1.0"))
-    retries = int(globals_conf.get("request_retries", 3))
-    retry_backoff = float(globals_conf.get("request_retry_backoff_seconds", 1.5))
-    mirror_base_url = str(globals_conf.get("script_mirror_base_url", ""))
-
-    collector = RuleCollector()
-    successful_sources: List[str] = []
-    failed_required: List[str] = []
-
-    for src in conf.get("sources", []):
-        name = src.get("name", src.get("url", "<unnamed>"))
-        required = bool(src.get("required", False))
+    def load(item) -> Tuple[Source, Optional[str]]:
+        index, sc = item
+        src = Source(index, sc, Counter())
         try:
-            text, used_url = fetch_text(
-                src,
-                timeout=timeout,
-                user_agent=user_agent,
-                retries=retries,
-                retry_backoff=retry_backoff,
-            )
-            before_counts = (
-                len(collector.domain_rules),
-                len(collector.url_rewrites),
-                len(collector.header_rewrites),
-                len(collector.body_rewrites),
-                len(collector.map_locals),
-                len(collector.scripts),
-                len(collector.mitm_hosts),
-            )
-            collector.parse_document(text)
-            after_counts = (
-                len(collector.domain_rules),
-                len(collector.url_rewrites),
-                len(collector.header_rewrites),
-                len(collector.body_rewrites),
-                len(collector.map_locals),
-                len(collector.scripts),
-                len(collector.mitm_hosts),
-            )
-            deltas = [a - b for a, b in zip(after_counts, before_counts)]
-            successful_sources.append(name)
-            print(
-                f"[OK] {name}: domain={deltas[0]}, url={deltas[1]}, header={deltas[2]}, "
-                f"body={deltas[3]}, map_local={deltas[4]}, script={deltas[5]}, mitm={deltas[6]}"
-            )
-        except Exception as exc:
-            level = "ERR" if required else "WARN"
-            print(f"[{level}] {name}: {exc}", file=sys.stderr)
-            if required:
-                failed_required.append(name)
+            return src, fetch_bytes(sc, **fetch_conf)[0].decode("utf-8", "replace")
+        except SourceFetchError as exc:
+            print(f"[WARN] {sc['name']}: {exc}", file=sys.stderr)
+            return src, None
 
-    if failed_required or not successful_sources:
-        print(f"Failed required sources: {failed_required}", file=sys.stderr)
-        return 1
+    sources: List[Source] = []
+    missing = []
+    with ThreadPoolExecutor(8) as pool:
+        for src, text in pool.map(load, enumerate(conf["sources"])):
+            if text is None:
+                missing.append(src.conf)
+                continue
+            src.parse(text)
+            sources.append(src)
+    if missing:  # 少一个来源照样发布, 总数太少时由工作流拦下
+        print("::warning::这些来源下载不到, 本次没有收录: " + "、".join(c["name"] for c in missing), file=sys.stderr)
 
-    # Apply custom additions
-    add_file = repo_root / globals_conf["add_file"] if globals_conf.get("add_file") else None
-    if add_file and add_file.exists():
-        collector.parse_document(add_file.read_text(encoding="utf-8"))
+    add = root / glob["add_file"]
+    if add.exists():  # 自定义规则优先级最高
+        mine = Source(CUSTOM, {"name": "自定义"}, Counter())
+        mine.parse(add.read_text(encoding="utf-8"))
+        if mine.rules or mine.mitm:
+            sources.insert(0, mine)
 
-    # Deduplicate and apply custom deletions
-    del_file = repo_root / globals_conf["del_file"] if globals_conf.get("del_file") else None
-    del_substrings, del_regexes = parse_del_patterns(del_file)
-    final_collector = dedupe_and_filter(collector, del_substrings, del_regexes)
+    filters = Filters(conf, root / glob["del_file"])
+    for src in sources:  # 脚本要先审查再去重, 否则被拒脚本会挡住后面来源里能用的
+        for rule in list(src.rules):
+            why = filters.reason(rule) if src.index != CUSTOM else None
+            if why:
+                src.drop(why, rule.line)
+                src.rules.remove(rule)
+    out = root / args.output_dir
+    seed = Path(args.seed_scripts_dir) if args.seed_scripts_dir else None
+    mapping, refused = mirror([r for s in sources for r in s.rules], glob, out / "scripts", seed, fetch_conf)
+    for src in sources:
+        for rule in list(src.rules):
+            bad = [refused[u] for u in resource_urls(rule) if u in refused]
+            if bad:
+                src.drop(bad[0].split(":")[0], rule.line)
+                src.rules.remove(rule)
 
-    out_dir = repo_root / args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    seed_dir = Path(args.seed_scripts_dir) if args.seed_scripts_dir else None
+    rules = merge(sources)
+    mitm, dead = choose_mitm(sources, rules, filters)
+    for rule in dead:
+        next(s for s in sources if s.index == rule.source).drop("https 规则但上游没有给出解密域名", rule.line)
+    gone = {id(r) for r in dead}
+    rules = [r for r in rules if id(r) not in gone]
 
-    if args.no_mirror_scripts:
-        url_map = {s.script_path: s.script_path for s in final_collector.scripts}
-        mirrored_ok = 0
-        fallback_cnt = 0
-    else:
-        url_map, mirrored_ok, fallback_cnt = mirror_scripts(
-            final_collector.scripts,
-            scripts_out_dir=out_dir / "scripts",
-            mirror_base_url=mirror_base_url,
-            seed_scripts_dir=seed_dir,
-            timeout=timeout,
-            user_agent=user_agent,
-            retries=retries,
-            retry_backoff=retry_backoff,
-        )
-        # Drop any script rules whose remote script was 404/unreachable
-        final_collector.scripts = [s for s in final_collector.scripts if s.script_path in url_map]
+    used = {mapping[u].rsplit("/", 1)[-1] for r in rules for u in resource_urls(r)}
+    for f in (out / "scripts").iterdir():
+        if f.name not in used:
+            f.unlink()
+    (out / "adstop.sgmodule").write_text(render(rules, mitm, sources, mapping), encoding="utf-8", newline="\n")
 
-    sgmodule_text = render_sgmodule(final_collector, url_map, successful_sources)
-    validate_output_sgmodule(sgmodule_text)
-    output_file = out_dir / "adstop.sgmodule"
-    write_text_atomic(output_file, sgmodule_text)
+    (out / "dropped.tsv").write_text(
+        "".join(f"{s.conf['name']}\t{why}\t{line}\n" for s in sources for why, line in s.dropped), encoding="utf-8")
 
+    web = [r for r in rules if r.effect != "dns"]
     stats = {
-        "sources_ok": len(successful_sources),
-        "domain_rules": len(final_collector.domain_rules),
-        "url_rewrites": len(final_collector.url_rewrites),
-        "header_rewrites": len(final_collector.header_rewrites),
-        "body_rewrites": len(final_collector.body_rewrites),
-        "map_locals": len(final_collector.map_locals),
-        "scripts": len(final_collector.scripts),
-        "mitm_hosts": len(final_collector.mitm_hosts),
-        "mirrored_scripts": mirrored_ok,
-        "fallback_scripts": fallback_cnt,
-        "skipped_unsupported": final_collector.skipped_unsupported,
-        "skipped_invalid_regex": final_collector.skipped_invalid_regex,
+        "sources_ok": len(sources), "sources_missing": [c["name"] for c in missing],
+        "web_rules": len(web), "stop_rules": sum(r.effect == "stop" for r in web),
+        "edit_rules": sum(r.effect != "stop" and not r.script for r in web), "script_rules": sum(bool(r.script) for r in web),
+        "domain_rules": len(rules) - len(web), "mitm_hosts": len(mitm), "files": len(used),
+        "refused_scripts": refused,
+        "per_source": {s.conf["name"]: {"收下": sum(r.source == s.index for r in web), "没收": dict(s.drops.most_common())} for s in sources},
     }
-    write_text_atomic(out_dir / "stats.json", json.dumps(stats, ensure_ascii=False, indent=2) + "\n")
-    print(f"[OK] Wrote {output_file} -> {json.dumps(stats, ensure_ascii=False)}")
+    (out / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(stats, ensure_ascii=False, indent=1))
     return 0
 
 
