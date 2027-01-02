@@ -12,6 +12,8 @@ on:
       - "custom/adstop.add.sgmodule"
       - "custom/adstop.del.txt"
       - "scripts/build_adstop.py"
+      - "scripts/adstop_sites.py"
+      - "scripts/test_adstop_sites.py"
       - ".github/workflows/update-adstop.yml"
   # 改动规则配置的 PR 只编译检查, 不发布
   pull_request:
@@ -20,6 +22,8 @@ on:
       - "custom/adstop.add.sgmodule"
       - "custom/adstop.del.txt"
       - "scripts/build_adstop.py"
+      - "scripts/adstop_sites.py"
+      - "scripts/test_adstop_sites.py"
       - ".github/workflows/update-adstop.yml"
 
 permissions:
@@ -51,8 +55,13 @@ jobs:
       - name: Fetch existing mirrored scripts cache
         run: |
           mkdir -p /tmp/seed-scripts
-          if git ls-remote --exit-code --heads origin "${PUBLISH_BRANCH}" >/dev/null 2>&1; then
+          echo '{}' > /tmp/adstop-sites.json
+          published=$(git ls-remote --heads origin "${PUBLISH_BRANCH}")
+          if [ -n "$published" ]; then
             git fetch -q origin "${PUBLISH_BRANCH}" --depth=1
+            if git cat-file -e FETCH_HEAD:sites.json; then
+              git show FETCH_HEAD:sites.json > /tmp/adstop-sites.json
+            fi
             git archive FETCH_HEAD scripts 2>/dev/null | tar -x -C /tmp/seed-scripts --strip-components=1 || true
           fi
 
@@ -61,11 +70,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test site discovery
+        run: python scripts/test_adstop_sites.py
+
       - name: Compile rules and mirror scripts
         run: |
           python scripts/build_adstop.py \
             --config adstop/sources.json \
             --output-dir dist/adstop \
+            --site-cache /tmp/adstop-sites.json \
             --seed-scripts-dir /tmp/seed-scripts
 
       - name: Check result
@@ -126,6 +139,7 @@ jobs:
             dist/adstop/${{ env.OUTPUT_FILE }}
             dist/adstop/scripts/
             dist/adstop/stats.json
+            dist/adstop/sites.json
             dist/adstop/dropped.tsv
           retention-days: 7
 
@@ -138,7 +152,7 @@ jobs:
           git init -q -b "${PUBLISH_BRANCH}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "${OUTPUT_FILE}" scripts
+          git add "${OUTPUT_FILE}" scripts sites.json
           git commit -q -m "chore: update AdStop rules ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push -q -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${PUBLISH_BRANCH}"
           echo "订阅地址: https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${PUBLISH_BRANCH}/${OUTPUT_FILE}" >> "$GITHUB_STEP_SUMMARY"

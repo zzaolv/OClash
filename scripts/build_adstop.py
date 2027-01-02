@@ -898,6 +898,7 @@ def main() -> int:
     ap.add_argument("--config", default="adstop/sources.json")
     ap.add_argument("--output-dir", default="dist/adstop")
     ap.add_argument("--seed-scripts-dir", default="", help="上一次发布的脚本目录")
+    ap.add_argument("--site-cache", type=Path, help="检查轮换入口并读取上次发布的域名记录")
     args = ap.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -927,21 +928,25 @@ def main() -> int:
     if missing:  # 少一个来源照样发布, 总数太少时由工作流拦下
         print("::warning::这些来源下载不到, 本次没有收录: " + "、".join(c["name"] for c in missing), file=sys.stderr)
 
+    filters = Filters(conf, root / glob["del_file"])
+    out = root / args.output_dir
     add = root / glob["add_file"]
     if add.exists():  # 自定义规则优先级最高
         mine = Source(CUSTOM, {"name": "自定义"}, Counter())
-        mine.parse(add.read_text(encoding="utf-8"))
+        text = add.read_text(encoding="utf-8")
+        if args.site_cache:
+            from adstop_sites import prepare
+            text = prepare(text, args.site_cache, out / "sites.json", filters)
+        mine.parse(text)
         if mine.rules or mine.mitm:
             sources.insert(0, mine)
 
-    filters = Filters(conf, root / glob["del_file"])
     for src in sources:  # 脚本要先审查再去重, 否则被拒脚本会挡住后面来源里能用的
         for rule in list(src.rules):
             why = filters.reason(rule) if src.index != CUSTOM else None
             if why:
                 src.drop(why, rule.line)
                 src.rules.remove(rule)
-    out = root / args.output_dir
     seed = Path(args.seed_scripts_dir) if args.seed_scripts_dir else None
     mapping, refused = mirror([r for s in sources for r in s.rules], glob, out / "scripts", seed, fetch_conf)
     for src in sources:
@@ -962,6 +967,12 @@ def main() -> int:
     for f in (out / "scripts").iterdir():
         if f.name not in used:
             f.unlink()
+    if args.site_cache:
+        sites = json.loads((out / "sites.json").read_text(encoding="utf-8"))
+        for hosts in sites.values():
+            for host in hosts:
+                if host not in mitm or not any(re.escape(host) in r.pattern for r in rules if r.source == CUSTOM):
+                    raise ValueError(f"自动域名缺少解密配置或自定义规则: {host}")
     (out / "adstop.sgmodule").write_text(render(rules, mitm, sources, mapping), encoding="utf-8", newline="\n")
 
     (out / "dropped.tsv").write_text(
