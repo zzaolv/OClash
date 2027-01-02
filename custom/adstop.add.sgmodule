@@ -46,6 +46,10 @@ http-response ^https://(?:51cg1\.com|chigua\.com|[a-z0-9-]+\.(?:pfacwxpgi|fgxplo
 http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|csovtjtsy|cxwerrdq)\.cc)/archives/[0-9]+/?(?:\?.*)?$ (\x22ads_skip\x22\s*:\s*)(?:0|\x220\x22)(\s*,) "$1 1$2"
 # Ac_fan 首页、播放页和信息流广告组件
 http-response ^https://9jhfb13kj\.fzce44pz\.work/(?:index\.html|home(?:/[\w-]*)?|play/[\w-]+/?|community/?|search/?)?(?:\?.*)?$ </head> "<style>.ad-img[place],.ad-item,.im-list-banner,.ssp-adcover,.sspFeedNativeItem,.ssp-official-list,.remote-media-slot,.remote-icon-slot,.tabbarad,.stopad,.media-swipe-wrap:has(>.remote-media-layer),.inline-media-box:has(>.remote-media-slot),.small:has(>.remote-icon-slot),.fixad:has(.remote-icon-slot){display:none!important}</style></head>"
+# Ac_fan：广告配置失败仍会展示备用片头，关闭页面的 SSP 广告开关
+http-response ^https://9jhfb13kj\.fzce44pz\.work/assets/index-[\w-]+\.js(?:\?.*)?$ function\s+isSspAdEnabled\(\)\{return\x22true\x22\.trim\(\)===\x22true\x22\} "function isSspAdEnabled(){return false}"
+# 只刷新已核实版本的入口脚本缓存，避免继续从离线缓存加载旧开关
+http-response ^https://9jhfb13kj\.fzce44pz\.work/sw\.js(?:\?.*)?$ (\x22assets/index-r0hjM8SX\.js\x22,revision:)null "$1 'adstop1'"
 
 [Map Local]
 # 本地伪造响应示例:
