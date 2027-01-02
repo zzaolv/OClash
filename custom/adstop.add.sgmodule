@@ -27,6 +27,9 @@
 [Header Rewrite]
 # Header 修改示例:
 # ^https?:\/\/example\.com\/api request-header-del X-Ad-Token
+# 让已有离线缓存也能收到新版清单
+http-request ^https://9jhfb13kj\.fzce44pz\.work/sw\.js(?:\?.*)?$ header-del If-None-Match
+http-request ^https://9jhfb13kj\.fzce44pz\.work/sw\.js(?:\?.*)?$ header-del If-Modified-Since
 
 [Body Rewrite]
 # Body 正则替换示例:
@@ -48,8 +51,10 @@ http-response ^https://(?:mrds\.com|www\.mrds66\.com|[a-z0-9-]+\.(?:zfgkvyhnl|cs
 http-response ^https://9jhfb13kj\.fzce44pz\.work/(?:index\.html|home(?:/[\w-]*)?|play/[\w-]+/?|community/?|search/?)?(?:\?.*)?$ </head> "<style>.ad-img[place],.ad-item,.im-list-banner,.ssp-adcover,.sspFeedNativeItem,.ssp-official-list,.remote-media-slot,.remote-icon-slot,.tabbarad,.stopad,.media-swipe-wrap:has(>.remote-media-layer),.inline-media-box:has(>.remote-media-slot),.small:has(>.remote-icon-slot),.fixad:has(.remote-icon-slot){display:none!important}</style></head>"
 # Ac_fan：广告配置失败仍会展示备用片头，关闭页面的 SSP 广告开关
 http-response ^https://9jhfb13kj\.fzce44pz\.work/assets/index-[\w-]+\.js(?:\?.*)?$ function\s+isSspAdEnabled\(\)\{return\x22true\x22\.trim\(\)===\x22true\x22\} "function isSspAdEnabled(){return false}"
-# 只刷新已核实版本的入口脚本缓存，避免继续从离线缓存加载旧开关
-http-response ^https://9jhfb13kj\.fzce44pz\.work/sw\.js(?:\?.*)?$ (\x22assets/index-r0hjM8SX\.js\x22,revision:)null "$1 'adstop1'"
+# 已核实版本的开屏组件在广告关闭时通知页面无广告，避免停在空白开屏
+http-response ^https://9jhfb13kj\.fzce44pz\.work/assets/index-r0hjM8SX\.js(?:\?.*)?$ (onMounted\(\(\)=>\{)Q&&i0\(\)(\}\),onBeforeUnmount\(\(\)=>\{n0=!0,t0=!0,x0\(\),u0\?\.destroy\(\)) $1Q?i0():o0()$2
+# 只刷新当前入口脚本和首页缓存
+http-response ^https://9jhfb13kj\.fzce44pz\.work/sw\.js(?:\?.*)?$ (\x22(?:assets/index-r0hjM8SX\.js|index\.html)\x22,revision:)(?:null|\x220e41a553237a0cdd47130bd8ef3b702b\x22) "$1 'adstop2'"
 
 [Map Local]
 # 本地伪造响应示例:
